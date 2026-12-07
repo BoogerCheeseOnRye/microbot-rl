@@ -1,7 +1,3 @@
 # microbot-rl
 
-probe B
-
-```
-pip install -e .
-```
+probe C: -6 -> approx deg tau alpha mu micro
