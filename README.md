@@ -1,3 +1,7 @@
 # microbot-rl
 
-probe line
+probe B
+
+```
+pip install -e .
+```
