@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+runs/
+*.onnx
+.DS_Store
+microbot_rl.egg-info/
+*.egg-info/
+
+# fetched on demand by microbot_rl.deps (660 kB of three.js, not ours)
+microbot_rl/web/three.module.min.js
+
+# local-only reference still used for the measurements
+design/microbot_ref.png
