@@ -1,0 +1,539 @@
+"""A multi-module self-assembly environment for magnetically docking microbots.
+
+Episode shape (the Microduck-style loop, one env, many agents):
+    reset()  -> N shards scattered on a ring, resting on the floor
+    step(a)  -> a[i] = [vx, vy, vz, yaw_rate] in [-1, 1] for shard i
+    ...      -> shards latch into the target lattice and weld into rigid clusters
+    done     -> after ``max_steps`` control ticks
+
+Each shard is a 4-DOF body with **real contacts**: it drives on the floor, it can
+thrust upwards, and it cannot pass through the floor, through another free shard
+or through a latched cluster.  Docking is a rigid weld (one equality constraint
+per pair, activated on latch), so a finished structure is a genuine rigid
+assembly that sits under gravity rather than a pose the environment writes.
+
+Four modelling decisions are worth knowing about:
+
+* The planar servo is an inertia-scaled acceleration demand, not a plain
+  velocity gain.  A 30 mm shard has ~38 g of mass but only ~6e-6 kg m^2 of yaw
+  inertia, so a single gain for both is unstable at a 5 ms step.
+* Vertical motion is a **thrust force** (``vz`` commands acceleration, no gravity
+  compensation), so an idle shard falls and rests on the floor or on whatever is
+  under it.  ``acc_max_z`` is well above gravity so a shard can climb and hover.
+* Latched clusters are welded, and welded members stop colliding with each other
+  through a per-cluster contact mask -- otherwise the contact solver fights the
+  equality constraint.  Different clusters still collide, which is what stops a
+  half-built structure from being driven through by the next shard.
+* Magnets are passive: a free shard is pulled towards the register of a
+  not-yet-latched partner inside ``cfg.mag_reach``, in the plane.  Height is the
+  controller's job.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+
+import mujoco
+import numpy as np
+
+from .config import EnvConfig, RewardConfig
+from .lattice import Lattice
+from .model import FLOOR_BIT, build_xml
+
+OBS_BASE = 10  # dx, dy, dz, cos(dyaw), sin(dyaw), vx, vy, vz, w, t_left
+OBS_PAIR = 6   # dx, dy, dz, cos(dyaw), sin(dyaw), latched
+
+
+def wrap_angle(a: np.ndarray) -> np.ndarray:
+    """Wrap angles into (-pi, pi]."""
+    return (np.asarray(a) + np.pi) % (2.0 * np.pi) - np.pi
+
+
+@dataclass
+class Cluster:
+    """A welded group of modules (connected component of active welds)."""
+
+    members: list[int]
+    centre: np.ndarray = field(default_factory=lambda: np.zeros(3))
+    yaw: float = 0.0
+
+
+class MicroAssemblyEnv:
+    """Planar-with-height magnetic self-assembly. Deterministic, stochastic spawn."""
+
+    lock_docked_thrusters = False   # the walker turns this on
+
+    def __init__(
+        self,
+        cfg: EnvConfig | None = None,
+        reward: RewardConfig | None = None,
+        seed: int = 0,
+    ):
+        self.cfg = cfg or EnvConfig()
+        self.reward_cfg = reward or RewardConfig()
+        self.lattice = Lattice(self.cfg.shape, self.cfg.pitch, self.cfg.module_height)
+        self.n = self.lattice.n
+        self.max_pairs = len(self.lattice.adjacent)
+        self.three_d = self.lattice.vertical
+        self.max_level = self.lattice.levels - 1
+        self.act_dim = 4                              # vx, vy, vz, yaw
+        self.obs_base = OBS_BASE
+        self.obs_pair = OBS_PAIR
+        self.obs_dim = self.obs_base + self.obs_pair * (self.n - 1)
+        self.dt_ctrl = self.cfg.dt * self.cfg.frame_skip
+        self.rng = np.random.default_rng(seed)
+
+        self.model = mujoco.MjModel.from_xml_string(build_xml(self.cfg, self.n))
+        self.data = mujoco.MjData(self.model)
+        m = self.model
+
+        self.body_ids = np.array(
+            [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"m{i}") for i in range(self.n)]
+        )
+        self.geom_ids = np.array(
+            [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"m{i}_g") for i in range(self.n)]
+        )
+        self.qpos_adr = np.array(
+            [
+                [m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"m{i}_{ax}")]
+                 for ax in ("x", "y", "z", "yaw")]
+                for i in range(self.n)
+            ]
+        )
+        self.dof_adr = np.array(
+            [
+                [m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"m{i}_{ax}")]
+                 for ax in ("x", "y", "z", "yaw")]
+                for i in range(self.n)
+            ]
+        )
+
+        # servo authority is per-DOF inertia (incl. armature): a shard's yaw
+        # inertia is six orders of magnitude below its mass
+        masses = m.body_mass[self.body_ids]
+        izz = m.body_inertia[self.body_ids][:, 2]
+        self.dof_inertia = np.stack([masses, masses, masses, izz], axis=1) + m.dof_armature[self.dof_adr]
+        self.mass = masses
+        self.acc_limit = np.array(
+            [self.cfg.acc_max, self.cfg.acc_max, self.cfg.acc_max_z, self.cfg.alpha_max]
+        )
+
+        # one weld equality per pair, inactive until that pair docks
+        self.eq_id: dict[tuple[int, int], int] = {}
+        for i in range(self.n):
+            for j in range(i + 1, self.n):
+                self.eq_id[(i, j)] = mujoco.mj_name2id(
+                    m, mujoco.mjtObj.mjOBJ_EQUALITY, f"w{i}_{j}"
+                )
+
+        # per-episode state ---------------------------------------------------
+        self.welded: set[tuple[int, int]] = set()
+        self.pairs: list[tuple[int, int, np.ndarray]] = []
+        self.clusters: list[Cluster] = []
+        self.cluster_of: dict[int, int] = {}
+        self.steps = 0
+        self.perm = np.arange(self.n)
+        self.targets = np.array(self.lattice.sites, dtype=np.float64)
+        self.episode_return = 0.0
+        self._obs_cache = None
+        self._deactivate_all_welds()
+
+    # ------------------------------------------------------------------ state
+    def poses(self) -> np.ndarray:
+        q = self.data.qpos
+        return np.stack(
+            [q[self.qpos_adr[:, 0]], q[self.qpos_adr[:, 1]], q[self.qpos_adr[:, 3]]], axis=1
+        )
+
+    def poses3(self) -> np.ndarray:
+        q = self.data.qpos
+        return np.stack(
+            [q[self.qpos_adr[:, 0]], q[self.qpos_adr[:, 1]], q[self.qpos_adr[:, 2]]], axis=1
+        )
+
+    @property
+    def z(self) -> np.ndarray:
+        """Height of each shard's underside above the floor (z = 0 is grounded)."""
+        return self.data.qpos[self.qpos_adr[:, 2]]
+
+    def velocities(self) -> np.ndarray:
+        v = self.data.qvel
+        return np.stack(
+            [v[self.dof_adr[:, 0]], v[self.dof_adr[:, 1]],
+             v[self.dof_adr[:, 2]], v[self.dof_adr[:, 3]]], axis=1
+        )
+
+    def _assign(self, poses: np.ndarray) -> np.ndarray:
+        """Greedy nearest assignment module -> target slot (deterministic)."""
+        cost = np.linalg.norm(poses[:, None, :2] - self.lattice.sites[None, :, :2], axis=2)
+        perm = -np.ones(self.n, dtype=int)
+        for _ in range(self.n):
+            c = cost.copy()
+            c[perm >= 0, :] = np.inf
+            c[:, perm[perm >= 0]] = np.inf
+            i, s = np.unravel_index(np.argmin(c), c.shape)
+            perm[i] = s
+        return perm
+
+    def _build_pairs(self) -> None:
+        """Map target-adjacent *slots* to the module pair that must dock."""
+        slot_to_module = np.empty(self.n, dtype=int)
+        slot_to_module[self.perm] = np.arange(self.n)
+        self.pairs = []
+        for a, b in self.lattice.adjacent:
+            i, j = int(slot_to_module[a]), int(slot_to_module[b])
+            off = self.lattice.offsets[(a, b)]
+            if i < j:
+                self.pairs.append((i, j, off))
+            else:
+                self.pairs.append((j, i, -off))
+
+    # ------------------------------------------------------------------ reset
+    def reset(self, seed: int | None = None) -> np.ndarray:
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        cfg = self.cfg
+
+        self.data = mujoco.MjData(self.model)
+        self._deactivate_all_welds()
+        self.welded = set()
+        self.clusters = []
+        self.cluster_of = {}
+
+        angle_step = 2.0 * np.pi / self.n
+        base = self.rng.uniform(0.0, 2.0 * np.pi)
+        # evenly spaced ring angles + jitter -> no spawn overlap by construction
+        angles = base + np.arange(self.n) * angle_step + self.rng.uniform(-0.32, 0.32, self.n) * angle_step
+        radius = cfg.spawn_radius * (1.0 + 0.10 * self.rng.standard_normal(self.n))
+        # random heading, but within a latch window: a full +-pi spawn would ask the
+        # policy to spin every shard 180 deg before it could dock, which is a
+        # different (and much harder) task than learning to recognise a register
+        yaw = self.rng.uniform(-0.35, 0.35, self.n)
+
+        for i in range(self.n):
+            self.data.qpos[self.qpos_adr[i, 0]] = radius[i] * np.cos(angles[i])
+            self.data.qpos[self.qpos_adr[i, 1]] = radius[i] * np.sin(angles[i])
+            self.data.qpos[self.qpos_adr[i, 2]] = 0.0
+            self.data.qpos[self.qpos_adr[i, 3]] = yaw[i]
+        self.data.qvel[:] = 0.0
+        self.data.qfrc_applied[:] = 0.0
+        self.data.xfrc_applied[:] = 0.0
+
+        self.steps = 0
+        self.episode_return = 0.0
+
+        mujoco.mj_forward(self.model, self.data)
+        self.perm = self._assign(self.poses())
+        self.targets = self.lattice.sites[self.perm].copy()
+        self._build_pairs()
+        self._update_contact_masks()
+        self._obs_cache = None
+        return self.obs()
+
+    # ------------------------------------------------------------------- step
+    def step(self, action: np.ndarray):
+        cfg = self.cfg
+        a = np.clip(np.asarray(action, dtype=np.float64).reshape(self.n, self.act_dim), -1.0, 1.0)
+
+        # 1. thrusters.  Planar and yaw are velocity servos (inertia-scaled so the
+        #    tiny yaw axis stays stable).  Vertical is a real thrust force: a_z is the
+        #    fraction of the lift budget, so 0 means thrusters off and gravity takes
+        #    over (an idle shard sits on the floor).  Holding height costs about
+        #    cfg.hover, i.e. ~1g of the 2g budget.
+        ctrl = np.stack(
+            [a[:, 0] * cfg.v_max, a[:, 1] * cfg.v_max,
+             a[:, 2] * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
+        )
+        vel = self.velocities()
+        acc = np.clip((ctrl - vel) / cfg.servo_tau, -self.acc_limit, self.acc_limit)
+        qfrc = self.dof_inertia * acc
+        qfrc[:, 2] = self.mass * cfg.thrust_acc * a[:, 2]
+        # no controller may fly a shard off into the room: a shard well above its slot
+        # has its lift cut and drops back under gravity
+        adrift = (self.z - self.targets[:, 2]) > 0.06
+        qfrc[adrift, 2] = 0.0
+        if self.lock_docked_thrusters:
+            for cluster in self.clusters:
+                qfrc[cluster.members] = 0.0
+        self.data.qfrc_applied[self.dof_adr] = qfrc
+
+        pose = self.poses()  # pre-integration poses, used by the magnet field
+
+        # 2. passive magnets: pull free shards towards a not-yet-latched partner's
+        #    register, in the plane and only when they are at the same height
+        self.data.xfrc_applied[:] = 0.0
+        for i, j, off in self.pairs:
+            if (i, j) in self.welded:
+                continue
+            if abs(float(self.z[j] - self.z[i])) > 0.5 * cfg.module_height:
+                continue
+            d = pose[j, :2] - pose[i, :2]
+            sep = float(np.linalg.norm(d))
+            if sep < 1e-9 or sep > cfg.pitch + cfg.mag_reach:
+                continue
+            f = cfg.magnet_force * max(0.0, 1.0 - (sep - cfg.pitch) / cfg.mag_reach)
+            u = d / sep
+            if i not in self.cluster_of:
+                self.data.xfrc_applied[self.body_ids[i], :2] -= f * u
+            if j not in self.cluster_of:
+                self.data.xfrc_applied[self.body_ids[j], :2] += f * u
+
+        # 3. integrate (contacts are real: floor, other shards, other clusters)
+        for _ in range(cfg.frame_skip):
+            mujoco.mj_step(self.model, self.data)
+
+        # 4. latch any pair that reached its register
+        new_pairs = self._update_docks()
+
+        # 5. reward, bookkeeping. r is per-module (n,): each module learns from
+        #    its own progress, plus shared terms for the collective shape.
+        self.steps += 1
+        r = self._reward(a, new_pairs)
+        done = self.steps >= cfg.max_steps
+        if done and self.formed():
+            r = r + self.reward_cfg.terminal_bonus * self.reward_cfg.reward_scale
+        self.episode_return += float(np.mean(r))
+
+        info = {
+            "rms_mm": self.rms_error_mm(),
+            "dock_frac": self.dock_fraction(),
+            "formed": self.formed(),
+            "welds": len(self.welded),
+            "lifted": int(np.sum(self.z > 0.5 * cfg.module_height)),
+        }
+        self._obs_cache = None
+        return self.obs(), r.astype(np.float32), done, info
+
+    # ------------------------------------------------------------- welds/groups
+    def _deactivate_all_welds(self) -> None:
+        for eq in self.eq_id.values():
+            self.data.eq_active[eq] = 0
+            self.model.eq_data[eq, 10] = 1.0     # torquescale
+
+    def _weld(self, i: int, j: int) -> None:
+        """Freeze the pair's current relative pose into its weld and activate it."""
+        key = (min(i, j), max(i, j))
+        eq = self.eq_id[key]
+        p3 = self.poses3()
+        pose = self.poses()
+        d = p3[j] - p3[i]
+        c, s = math.cos(pose[i, 2]), math.sin(pose[i, 2])
+        relpos = np.array([c * d[0] + s * d[1], -s * d[0] + c * d[1], d[2]])
+        dyaw = float(wrap_angle(pose[j, 2] - pose[i, 2]))
+        self.model.eq_data[eq, 0:3] = 0.0
+        self.model.eq_data[eq, 3:6] = relpos
+        self.model.eq_data[eq, 6:10] = [math.cos(dyaw / 2), 0.0, 0.0, math.sin(dyaw / 2)]
+        self.model.eq_data[eq, 10] = 1.0
+        self.data.eq_active[eq] = 1
+        self.welded.add(key)
+
+    def _unweld(self, m: int) -> None:
+        for key in [k for k in self.welded if m in k]:
+            self.data.eq_active[self.eq_id[key]] = 0
+            self.welded.discard(key)
+
+    def _rebuild_clusters(self) -> None:
+        parent = list(range(self.n))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for i, j in self.welded:
+            ri, rj = find(i), find(j)
+            if ri != rj:
+                parent[ri] = rj
+        groups: dict[int, list[int]] = {}
+        for i in range(self.n):
+            groups.setdefault(find(i), []).append(i)
+
+        pose = self.poses()
+        p3 = self.poses3()
+        clusters: list[Cluster] = []
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            clusters.append(
+                Cluster(members=sorted(members),
+                        centre=p3[sorted(members)].mean(axis=0),
+                        yaw=float(pose[sorted(members), 2].mean()))
+            )
+        self.clusters = clusters
+        self.cluster_of = {m: idx for idx, c in enumerate(clusters) for m in c.members}
+        self._update_contact_masks()
+
+    def _update_contact_masks(self) -> None:
+        """One contact group per welded cluster, one per free shard.
+
+        Members of a cluster must not collide with each other (the weld owns that
+        relationship) but must collide with everything else, including the floor.
+        """
+        group = -np.ones(self.n, dtype=int)
+        for idx, cluster in enumerate(self.clusters):
+            group[cluster.members] = idx
+        nxt = len(self.clusters)
+        for i in range(self.n):
+            if group[i] < 0:
+                group[i] = nxt
+                nxt += 1
+        for i in range(self.n):
+            bit = 1 << int(group[i])
+            self.model.geom_contype[self.geom_ids[i]] = bit
+            self.model.geom_conaffinity[self.geom_ids[i]] = 0x7FFFFFFF & ~bit
+        if nxt >= FLOOR_BIT:  # pragma: no cover - only if n grows past 15 modules
+            raise RuntimeError("too many contact groups for the bitmask")
+
+    # ------------------------------------------------------------------ docks
+    def _update_docks(self) -> list[tuple[int, int]]:
+        new: list[tuple[int, int]] = []
+        for i, j, off in self.pairs:
+            if (i, j) in self.welded:
+                continue
+            pose = self.poses()
+            pose3 = self.poses3()
+            d = pose3[j] - pose3[i]
+            if float(np.linalg.norm(d[:2] - off[:2])) > self.cfg.dock_tol:
+                continue
+            if abs(float(d[2] - off[2])) > self.cfg.dock_tol_z:
+                continue
+            if abs(float(wrap_angle(pose[j, 2] - pose[i, 2]))) > self.cfg.dock_angle:
+                continue
+            self._latch(i, j, off)
+            new.append((i, j))
+        return new
+
+    def _latch(self, i: int, j: int, offset: np.ndarray) -> None:
+        """Snap the smaller side into exact register, then weld the pair."""
+        mi = self._cluster_members(i)
+        mj = self._cluster_members(j)
+        pose3 = self.poses3()
+        pose = self.poses()
+        if len(mj) <= len(mi):
+            self._snap(mj, pose3[j], pose3[i] + offset, float(pose[i, 2]), float(pose[j, 2]))
+        else:
+            self._snap(mi, pose3[i], pose3[j] - offset, float(pose[j, 2]), float(pose[i, 2]))
+        self._weld(i, j)
+        self._rebuild_clusters()
+
+    def _cluster_members(self, m: int) -> list[int]:
+        idx = self.cluster_of.get(m)
+        return list(self.clusters[idx].members) if idx is not None else [m]
+
+    def _snap(self, members: list[int], pose_from: np.ndarray, target: np.ndarray,
+              target_yaw: float, from_yaw: float) -> None:
+        """Rigidly move a group so a given member lands exactly on its register."""
+        pose = self.poses()
+        pose3 = self.poses3()
+        dyaw = float(wrap_angle(target_yaw - from_yaw))
+        c, s = math.cos(dyaw), math.sin(dyaw)
+        for m in members:
+            d = pose[m, :2] - pose_from[:2]
+            self.data.qpos[self.qpos_adr[m, 0]] = target[0] + c * d[0] - s * d[1]
+            self.data.qpos[self.qpos_adr[m, 1]] = target[1] + s * d[0] + c * d[1]
+            self.data.qpos[self.qpos_adr[m, 2]] = target[2] + (pose3[m, 2] - pose_from[2])
+            self.data.qpos[self.qpos_adr[m, 3]] = wrap_angle(pose[m, 2] + dyaw)
+            self.data.qvel[self.dof_adr[m]] = 0.0
+
+    # ----------------------------------------------------------------- reward
+    def _reward(self, action: np.ndarray, new_pairs: list[tuple[int, int]]) -> np.ndarray:
+        """Per-module shaped reward (n,).
+
+        The distance/heading/energy terms are each module's own business; the
+        docked-fraction and settle terms are shared, so the swarm still optimises
+        for the finished structure rather than independent arrivals.
+        """
+        rc = self.reward_cfg
+        pose = self.poses()
+        err = np.stack([pose[:, 0] - self.targets[:, 0],
+                        pose[:, 1] - self.targets[:, 1],
+                        self.z - self.targets[:, 2]], axis=1)
+        dist = np.linalg.norm(err, axis=1) / self.cfg.spawn_radius
+        yaw_err = np.abs(wrap_angle(pose[:, 2] - self.targets[:, 2])) / np.pi
+        frac = self.dock_fraction()
+        speed = np.linalg.norm(self.velocities()[:, :2], axis=1) / self.cfg.v_max
+
+        r = (
+            -rc.w_site * dist
+            - rc.w_align * yaw_err
+            + rc.w_shape * frac
+            - rc.w_action * np.abs(action).mean(axis=1)
+        )
+        for i, j in new_pairs:
+            r[i] += rc.w_dock
+            r[j] += rc.w_dock
+        if frac > 0.99:
+            r = r + rc.w_settle * np.clip(1.0 - speed, 0.0, 1.0)
+        return rc.reward_scale * r
+
+    # --------------------------------------------------------------- metrics
+    def dock_fraction(self) -> float:
+        return len(self.welded) / max(1, self.max_pairs)
+
+    def rms_error_mm(self) -> float:
+        pose = self.poses()
+        err = np.stack([pose[:, 0] - self.targets[:, 0],
+                        pose[:, 1] - self.targets[:, 1],
+                        self.z - self.targets[:, 2]], axis=1)
+        return 1000.0 * float(np.sqrt(np.mean(np.sum(err ** 2, axis=1))))
+
+    def formed(self) -> bool:
+        return self.dock_fraction() >= 0.99 and self.rms_error_mm() < 12.0
+
+    # ---------------------------------------------------------- observations
+    def obs(self) -> np.ndarray:
+        if self._obs_cache is not None:
+            return self._obs_cache
+        cfg = self.cfg
+        pose = self.poses()
+        p3 = self.poses3()
+        vel = self.velocities()
+        dyaw = wrap_angle(pose[:, 2] - self.targets[:, 2])
+        t_left = 1.0 - self.steps / cfg.max_steps
+
+        base = np.stack(
+            [
+                (pose[:, 0] - self.targets[:, 0]) / cfg.pitch,
+                (pose[:, 1] - self.targets[:, 1]) / cfg.pitch,
+                (p3[:, 2] - self.targets[:, 2]) / cfg.pitch,
+                np.cos(dyaw),
+                np.sin(dyaw),
+                vel[:, 0] / cfg.v_max,
+                vel[:, 1] / cfg.v_max,
+                vel[:, 2] / max(cfg.v_max_z, 1e-6),
+                vel[:, 3] / cfg.yaw_max,
+                np.full(self.n, t_left),
+            ],
+            axis=1,
+        )
+
+        rel = p3[:, None, :] - p3[None, :, :]
+        rel_yaw = wrap_angle(pose[:, None, 2] - pose[None, :, 2])
+        latched = np.zeros((self.n, self.n))
+        for i, j in self.welded:
+            latched[i, j] = latched[j, i] = 1.0
+        pairs = np.stack(
+            [
+                rel[..., 0] / cfg.pitch,
+                rel[..., 1] / cfg.pitch,
+                rel[..., 2] / cfg.pitch,
+                np.cos(rel_yaw),
+                np.sin(rel_yaw),
+                latched,
+            ],
+            axis=-1,
+        )
+        keep = ~np.eye(self.n, dtype=bool)
+        pairs = pairs[keep].reshape(self.n, self.obs_pair * (self.n - 1))
+
+        obs = np.concatenate([base, pairs], axis=1).astype(np.float32)
+        self._obs_cache = obs
+        return obs
+
+
+def make_env(shape: str = "block6", seed: int = 0, **overrides) -> MicroAssemblyEnv:
+    """Convenience constructor: ``make_env("block6", max_steps=300)``."""
+    cfg = replace(EnvConfig(), shape=shape, **overrides)
+    return MicroAssemblyEnv(cfg, seed=seed)
