@@ -1,8 +1,3 @@
 # microbot-rl
 
-probe E
-
-```
-foo \
-    --bar 1 --baz 2
-```
+probe F, a plain paragraph repeated to reach about one kilobyte of text, no markdown structure, no tables, no code fences, just words for the size test. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. The quick brown fox jumps over the lazy dog while the swarm assembles itself on the floor. End of probe.
