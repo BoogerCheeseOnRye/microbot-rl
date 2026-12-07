@@ -1,0 +1,270 @@
+"""Locomotion: a welded line of shards has to walk itself to a goal point.
+
+The assembly task lets every shard thrust.  Here a *docked* shard's thrusters are
+locked out (the latch owns that face), so the line cannot crowd-surf to the goal.
+The only way it travels is a step cycle: release the rear shard, let it climb
+over the body, fly it forward, drop it in front of the leader and latch.  The
+gait has to be discovered from a single "distance to goal" reward.
+
+Action is 5 wide: vx, vy, vz, yaw, release.  The first four are the same thrust
+vector the assembly task uses, so the two skills share an action space.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import mujoco
+import numpy as np
+
+from .config import EnvConfig, RewardConfig
+from .env import MicroAssemblyEnv, wrap_angle
+
+
+class WalkEnv(MicroAssemblyEnv):
+    """A 1x4 welded line that has to walk to a goal ~0.07 m away."""
+
+    RELEASE_GRACE = 20    # steps a freshly released latch stays open
+    OCCUPIED = 0.55       # a register closer than this to another shard is taken
+    lock_docked_thrusters = True
+
+    def __init__(self, cfg=None, reward: RewardConfig | None = None, seed: int = 0):
+        # a walker is always the 4-shard line, whatever shape the caller passed
+        cfg = replace(cfg or EnvConfig(), shape="line4", max_steps=1300)
+        super().__init__(cfg, reward, seed)
+        self.act_dim = 5                    # vx, vy, vz, yaw, release
+        self.goal_dist = float(self.cfg.walk_goal)
+        self.max_free = int(self.cfg.walk_max_free)
+        self.goal = np.array([self.goal_dist, 0.0])
+        self.max_pairs = self.n - 1         # a line of n can hold n-1 latches
+        self.w_goal = 1.0
+        self.w_person = 0.2
+        self.w_dock = 0.02
+        self.w_release = 0.01
+
+    # ------------------------------------------------------------------ reset
+    def reset(self, seed: int | None = None) -> np.ndarray:
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        cfg = self.cfg
+
+        self.data = mujoco.MjData(self.model)
+        self._deactivate_all_welds()
+        self.welded = set()
+        self.clusters = []
+        self.cluster_of = {}
+
+        # rear-to-front line along +x, resting on the floor, with a little yaw
+        yaw0 = float(self.rng.uniform(-0.15, 0.15))
+        c, s = np.cos(yaw0), np.sin(yaw0)
+        for i in range(self.n):
+            x = (i - (self.n - 1) / 2.0) * cfg.pitch
+            self.data.qpos[self.qpos_adr[i, 0]] = c * x
+            self.data.qpos[self.qpos_adr[i, 1]] = s * x
+            self.data.qpos[self.qpos_adr[i, 2]] = 0.0
+            self.data.qpos[self.qpos_adr[i, 3]] = yaw0
+        self.data.qvel[:] = 0.0
+        self.data.qfrc_applied[:] = 0.0
+        self.data.xfrc_applied[:] = 0.0
+
+        self.goal = np.array([self.goal_dist, float(self.rng.uniform(-0.015, 0.015))])
+        self.targets = np.tile(np.array([self.goal[0], self.goal[1], 0.0]), (self.n, 1))
+        self.perm = np.arange(self.n)
+        self.pairs = []
+
+        mujoco.mj_forward(self.model, self.data)
+        for i in range(self.n - 1):
+            self._weld(i, i + 1)
+        self._rebuild_clusters()
+
+        self.rel_timer = np.zeros(self.n, dtype=int)
+        self.steps = 0
+        self.free_steps = 0
+        self.episode_return = 0.0
+        self._obs_cache = None
+        return self.obs()
+
+    # ------------------------------------------------------------------- step
+    def step(self, action: np.ndarray):
+        cfg = self.cfg
+        a = np.clip(np.asarray(action, dtype=np.float64).reshape(self.n, self.act_dim), -1.0, 1.0)
+
+        # 1. latch release: at most ``max_free`` shards detached, never the last
+        #    ones holding the line together
+        self.rel_timer = np.maximum(0, self.rel_timer - 1)
+        released = self._apply_release(a[:, 4])
+
+        # 2. thrusters (velocity servos, with altitude hold on the vertical axis)
+        ctrl = np.stack(
+            [a[:, 0] * cfg.v_max, a[:, 1] * cfg.v_max,
+             a[:, 2] * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
+        )
+        vel = self.velocities()
+        acc = np.clip((ctrl - vel) / cfg.servo_tau, -self.acc_limit, self.acc_limit)
+        qfrc = self.dof_inertia * acc
+        qfrc[:, 2] += self.mass * 9.81
+        for cluster in self.clusters:      # docked shards cannot thrust
+            qfrc[cluster.members] = 0.0
+        self.data.qfrc_applied[self.dof_adr] = qfrc
+
+        pose3 = self.poses3()
+
+        # 3. passive face magnets: pull free shards towards an empty register
+        self.pairs = self._face_pairs()
+        self.data.xfrc_applied[:] = 0.0
+        for i, j, off, err in self.pairs:
+            if (min(i, j), max(i, j)) in self.welded:
+                continue
+            if not self._register_free(i, j, off):
+                continue
+            pull = off - (pose3[j] - pose3[i])
+            pull[2] = 0.0
+            n_pull = float(np.linalg.norm(pull))
+            if n_pull < 1e-6:
+                continue
+            f = cfg.magnet_force * max(0.0, 1.0 - err / (0.8 * cfg.pitch))
+            u = pull / n_pull
+            if i not in self.cluster_of:
+                self.data.xfrc_applied[self.body_ids[i], :2] -= f * u[:2]
+            if j not in self.cluster_of:
+                self.data.xfrc_applied[self.body_ids[j], :2] += f * u[:2]
+
+        # 4. integrate
+        for _ in range(cfg.frame_skip):
+            mujoco.mj_step(self.model, self.data)
+
+        # 5. latch anything that reached a register
+        new_pairs = self._generic_docks()
+
+        # a shard that never comes back has stranded the gait: end it rather
+        # than burn the rest of the episode standing still
+        self.free_steps = self.free_steps + 1 if self._n_free() > 0 else 0
+
+        self.steps += 1
+        r = self._walk_reward(a, new_pairs)
+        done = self.steps >= cfg.max_steps or self.formed() or self.free_steps > 320
+        if done and self.formed():
+            r = r + self.reward_cfg.terminal_bonus * self.reward_cfg.reward_scale
+        self.episode_return += float(np.mean(r))
+
+        info = {
+            "rms_mm": self.rms_error_mm(),
+            "dock_frac": self.dock_fraction(),
+            "formed": self.formed(),
+            "welds": len(self.welded),
+            "released": int(released),
+            "lifted": int(np.sum(self.z > 0.5 * cfg.module_height)),
+        }
+        self._obs_cache = None
+        return self.obs(), r.astype(np.float32), done, info
+
+    # ---------------------------------------------------------------- latches
+    def _n_free(self) -> int:
+        return self.n - sum(len(c.members) for c in self.clusters)
+
+    def _climb(self, grip):  # kept for API parity; vertical is thrust now
+        return None
+
+    def _apply_release(self, rel: np.ndarray) -> int:
+        n_rel = 0
+        for i in range(self.n):
+            if rel[i] <= 0.5:
+                continue
+            if self._n_free() >= self.max_free:
+                continue
+            idx = self.cluster_of.get(i)
+            if idx is None:
+                continue                       # already free
+            if len(self.clusters[idx].members) < 3:
+                continue                       # keep at least a pair together
+            self._unweld(i)
+            self._rebuild_clusters()
+            self.rel_timer[i] = self.RELEASE_GRACE
+            n_rel += 1
+        return n_rel
+
+    def _register_free(self, i: int, j: int, off: np.ndarray) -> bool:
+        """Is the register this latch would snap into still empty?"""
+        p3 = self.poses3()
+        reg = p3[j] - off
+        for k in range(self.n):
+            if k in (i, j):
+                continue
+            if float(np.linalg.norm(p3[k] - reg)) < self.OCCUPIED * self.cfg.pitch:
+                return False
+        return True
+
+    def _face_pairs(self) -> list[tuple[int, int, np.ndarray, float]]:
+        """Every pair whose separation is close to a lateral face-to-face register."""
+        p = self.poses3()
+        pitch = self.cfg.pitch
+        limit = 0.8 * pitch
+        # side faces only.  The shard's top face is a mating face in the assembly
+        # task, but in the crawl it has to stay passive: a traveller that latches
+        # onto the body it is crossing parks there and the line never advances.
+        options = np.array(
+            [[pitch, 0, 0], [-pitch, 0, 0], [0, pitch, 0], [0, -pitch, 0]], dtype=float
+        )
+        out: list[tuple[int, int, np.ndarray, float]] = []
+        for i in range(self.n):
+            for j in range(i + 1, self.n):
+                d = p[j] - p[i]
+                errs = np.linalg.norm(options - d[None, :], axis=1)
+                k = int(np.argmin(errs))
+                if errs[k] < limit:
+                    out.append((i, j, options[k].copy(), float(errs[k])))
+        return out
+
+    def _generic_docks(self) -> list[tuple[int, int]]:
+        new: list[tuple[int, int]] = []
+        pose = self.poses()
+        for i, j, off, err in self._face_pairs():
+            key = (min(i, j), max(i, j))
+            if key in self.welded:
+                continue
+            if self.rel_timer[i] > 0 or self.rel_timer[j] > 0:
+                continue                       # latch still open after a release
+            if err > self.cfg.dock_tol:
+                continue
+            if not self._register_free(i, j, off):
+                continue
+            if abs(float(wrap_angle(pose[j, 2] - pose[i, 2]))) > self.cfg.dock_angle:
+                continue
+            self._latch(i, j, off)
+            new.append((i, j))
+        return new
+
+    # ----------------------------------------------------------------- reward
+    def _walk_reward(self, a: np.ndarray, new_pairs: list[tuple[int, int]]) -> np.ndarray:
+        rc = self.reward_cfg
+        pose = self.poses()
+        centroid = pose[:, :2].mean(axis=0)
+        e_cent = float(np.linalg.norm(centroid - self.goal)) / self.goal_dist
+        e_own = np.linalg.norm(pose[:, :2] - self.goal[None, :], axis=1) / self.goal_dist
+
+        r = (
+            -self.w_goal * e_cent
+            - self.w_person * e_own
+            - self.w_release * np.maximum(0.0, a[:, 4])
+            - rc.w_action * np.abs(a).mean(axis=1)
+        )
+        for i, j in new_pairs:
+            r[i] += self.w_dock
+            r[j] += self.w_dock
+        return rc.reward_scale * r
+
+    # ---------------------------------------------------------------- metrics
+    def goal_error_mm(self) -> float:
+        centroid = self.poses()[:, :2].mean(axis=0)
+        return 1000.0 * float(np.linalg.norm(centroid - self.goal))
+
+    def rms_error_mm(self) -> float:
+        return self.goal_error_mm()
+
+    def dock_fraction(self) -> float:
+        if not self.welded:
+            return 0.0
+        return min(1.0, len(self.welded) / max(1, self.max_pairs))
+
+    def formed(self) -> bool:
+        return self.goal_error_mm() < 20.0
