@@ -32,7 +32,7 @@ TEXT = "#8f9db3"
 
 
 # The microbot: a central ball with a tapered octagonal prism on two opposite
-# sides (proportions match the mesh in web/viewer3d.js, all as fractions of the
+# sides (proportions match the mesh in web/stage.js, all as fractions of the
 # 30 mm module so the plan view and the 3D view agree).
 BALL_R = 0.210          # ball radius (the widest part of the bot)
 PRISM_W0 = 0.185        # octagon half-width where the prism meets the ball
