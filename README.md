@@ -1,3 +1,8 @@
 # microbot-rl
 
-probe D: − ⁻⁶ → ≈ ° τ α · µ × ± ≥ ≤
+probe E
+
+```
+foo \
+    --bar 1 --baz 2
+```
