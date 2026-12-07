@@ -1,3 +1,3 @@
 # microbot-rl
 
-probe C: -6 -> approx deg tau alpha mu micro
+probe D: − ⁻⁶ → ≈ ° τ α · µ × ± ≥ ≤
