@@ -115,9 +115,11 @@ at the matching CDN build) and deploys it. To preview that build locally:
 
 The first command writes `docs/`; the second serves it.
 
-The Assemble button uses `checkpoints/block6_25mm.pt` only if it exists, loads on
-the current plant, **and** forms the shape on probe seeds 7 and 0 within 1200
-steps; otherwise it falls back to the scripted assembler and says so in the app.
+The Assemble button uses `checkpoints/block6_25mm.pt` (stored in the repo as 17
+binary pieces `checkpoints/block6_25mm.pt.part-*`, stitched by the app when the
+full file is absent) only if it loads on the current plant, **and** forms the
+shape on probe seeds 7 and 0 within 1200 steps; otherwise it falls back to the
+scripted assembler and says so in the app.
 That checkpoint is a PPO policy trained on the 25 mm plant for `block6`: a
 behavior-cloning warm start from a local target-seeking controller (breakaway
 push, yaw breakaway, fly-over), then 80 PPO iterations (40,960 steps, lr 1e-5,
