@@ -285,11 +285,18 @@ export async function createStage({ canvas, wrap }) {
       inst._filled = n;
     }
 
-    // Exact arm collision against the actual ball positions.  Cell size is
-    // bigger than the longest arm reach plus a ball radius (2.62 * size), so
-    // checking the 3x3 neighbourhood finds every possible overlap for n <= 128.
+    // Arm collision against the actual ball positions.  For sparse/small
+    // scenes (n <= 128) test the exact arm shape against every candidate ball
+    // in the 3x3 cell neighbourhood (cell size 3 * size > 2.62 * size reach).
+    // For large swarms the exact per-arm test is too costly, so use a
+    // conservative LOD with the same no-intersection guarantee: hide both
+    // arms whenever any other ball centre lies within the arm's maximum
+    // possible reach (TIP_OFF + maxExt + R1 + BALL_R = 2.618 * size, padded
+    // to 2.63 * size).  With no ball inside that radius no arm pose can touch
+    // a ball.  A 3D spatial hash with cell size 3 * size keeps the check O(n).
+    const useExact = n <= 128;
     const cell = size * 3.0;
-    const buckets = n <= 128 ? new Map() : null;
+    const buckets = useExact ? new Map() : null;
     if (buckets) {
       for (let m = 0; m < n; m++) {
         const key = `${Math.floor(f.m[m][0] / cell)},${Math.floor(f.m[m][1] / cell)}`;
@@ -309,6 +316,66 @@ export async function createStage({ canvas, wrap }) {
             const pj = f.m[j], zj = f.z ? f.z[j] : 0;
             if (Math.abs(zj - zm) > 0.9 * size) continue;
             if (armHitsBall(pm[0], pm[1], pm[2], zm, pj[0], pj[1], zj, side, slide, kk)) return true;
+          }
+        }
+      }
+      return false;
+    };
+    const nearReach2 = Math.pow(size * 2.63, 2);
+    const nearKey2 = (ix, iy) => (ix + 16384) * 32768 + (iy + 16384);
+    const nearKey3 = (ix, iy, iz) =>
+      ((ix + 16384) * 32768 + (iy + 16384)) * 32768 + (iz + 16384);
+    let nearBuckets = null;
+    let nearFlat = false;
+    if (!useExact) {
+      // Flat scenes (including the 2-layer stack) only need a 2D hash; tall
+      // 3D swarms add the z cell so vertical stacks stay O(n).
+      let zLo = Infinity, zHi = -Infinity;
+      for (let m = 0; m < n; m++) {
+        const zm = f.z ? f.z[m] : 0;
+        if (zm < zLo) zLo = zm;
+        if (zm > zHi) zHi = zm;
+      }
+      nearFlat = zHi - zLo <= size * 2.63;
+      nearBuckets = new Map();
+      for (let m = 0; m < n; m++) {
+        const pm = f.m[m], zm = f.z ? f.z[m] : 0;
+        const ix = Math.floor(pm[0] / cell), iy = Math.floor(pm[1] / cell);
+        const key = nearFlat ? nearKey2(ix, iy) : nearKey3(ix, iy, Math.floor(zm / cell));
+        const list = nearBuckets.get(key);
+        if (list) list.push(m); else nearBuckets.set(key, [m]);
+      }
+    }
+    const nearAny = (m) => {
+      const pm = f.m[m], zm = f.z ? f.z[m] : 0;
+      const kx = Math.floor(pm[0] / cell), ky = Math.floor(pm[1] / cell);
+      if (nearFlat) {
+        for (let bx = kx - 1; bx <= kx + 1; bx++) {
+          for (let by = ky - 1; by <= ky + 1; by++) {
+            const list = nearBuckets.get(nearKey2(bx, by));
+            if (!list) continue;
+            for (const j of list) {
+              if (j === m) continue;
+              const pj = f.m[j], zj = f.z ? f.z[j] : 0;
+              const dx = pj[0] - pm[0], dy = pj[1] - pm[1], dz = zj - zm;
+              if (dx * dx + dy * dy + dz * dz <= nearReach2) return true;
+            }
+          }
+        }
+        return false;
+      }
+      const kz = Math.floor(zm / cell);
+      for (let bx = kx - 1; bx <= kx + 1; bx++) {
+        for (let by = ky - 1; by <= ky + 1; by++) {
+          for (let bz = kz - 1; bz <= kz + 1; bz++) {
+            const list = nearBuckets.get(nearKey3(bx, by, bz));
+            if (!list) continue;
+            for (const j of list) {
+              if (j === m) continue;
+              const pj = f.m[j], zj = f.z ? f.z[j] : 0;
+              const dx = pj[0] - pm[0], dy = pj[1] - pm[1], dz = zj - zm;
+              if (dx * dx + dy * dy + dz * dz <= nearReach2) return true;
+            }
           }
         }
       }
@@ -388,17 +455,26 @@ export async function createStage({ canvas, wrap }) {
       const wantExt = on ? 0.06 : (z0 > 0.004 ? 0.0 : Math.min(1, 0.62 + motion * 4));
       state.ext += (wantExt - state.ext) * 0.22;
       const nominalSlide = state.ext * maxExt;
+      const hideNear = nearBuckets && z0 <= 0.004 ? nearAny(m) : false;
 
       for (let a = 0; a < 2; a++) {
         const side = a === 0 ? 1 : -1;          // sim local y sign
         const idx = 2 * m + a;
-        let wantStow = (z0 > 0.004) ? 1 : stowT[idx];
-        if (buckets && !wantStow && armHits(m, side, nominalSlide, 1)) wantStow = 1;
+        let wantStow = (z0 > 0.004 || hideNear) ? 1 : stowT[idx];
+        if (useExact && !wantStow && armHits(m, side, nominalSlide, 1)) wantStow = 1;
         state.stow[a] += (wantStow - state.stow[a]) * 0.3;
         if (z0 > 0.004) state.stow[a] = 1;
         let kk = Math.max(0, 1 - state.stow[a]);
         let slide = state.ext * maxExt * kk;
-        if (buckets && kk > 0 && armHits(m, side, slide, kk)) {
+        if (useExact) {
+          if (kk > 0 && armHits(m, side, slide, kk)) {
+            state.stow[a] = 1;
+            kk = 0;
+            slide = 0;
+          }
+        } else if (hideNear) {
+          // Large-swarm LOD: a ball is inside the arm's reach, so snap the arm
+          // fully stowed rather than showing it while retracting.
           state.stow[a] = 1;
           kk = 0;
           slide = 0;
