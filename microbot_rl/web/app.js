@@ -117,6 +117,7 @@ function wireControls() {
 
 async function boot() {
   stage = await createStage({ canvas: $('#stage'), wrap: $('#stage-wrap') });
+  window.microbotStage = stage;    // console / test hook
   wireControls();
   const res = await fetch('tasks.json', { cache: 'no-store' });
   tasks = await res.json();
