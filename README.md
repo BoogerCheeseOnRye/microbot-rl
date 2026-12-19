@@ -176,8 +176,11 @@ RMS and `formed` true (10.0 s, 1200 steps); stack4 4/4 with 0.25 mm RMS; the
 walk gait moves the line centroid from 80 mm to 5.6 mm from the goal in 5.52 s,
 relatches 3 of 3 welds and uses three EPM pulses (0.24 J total), `formed` true.
 The exported scene records per-frame actions so the viewer draws thruster jets
-from the same commands the physics applied; arms are film art and stow away
-while a module is airborne or when a ball lies in the arm's swept volume.
+from the same commands the physics applied; arms are film art and fold away
+while a module is airborne, or hide when the drawn arm shape (bulb, taper,
+nose and seam) would touch another ball, grounded or not. The check runs against
+the actual 3D ball centres on every frame; in the Assemble and Stack rollouts no
+visible arm intersects a ball.
 
 ## Status, honestly
 
