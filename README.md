@@ -6,42 +6,87 @@ PPO, checkpoints, rendered rollouts, an ONNX export, and a task-button three.js 
 **Live 3D lab:** https://boogercheeseonrye.github.io/microbot-rl/ - open it in a browser,
 press Walk, Stack or Assemble, and watch the recorded rollout play in 3D.
 
-Six 30 mm shards start scattered around a target lattice. One shared policy drives
-every module from its own local observations, and as pairs line up their magnetic
-faces they latch, after which the group moves as one rigid structure.
+A swarm of 12.6 mm ball modules starts scattered around a target lattice. One shared
+policy can drive every module from its own fixed-size local observations, and as two
+balls touch their faces they latch into a weld, after which the group moves as one
+rigid structure. Any shape made of face-connected voxels on the lattice can be the
+target, not just the presets.
 
-Each shard is 30 mm x 30 mm x 12.6 mm, about 16 g, and has four degrees of freedom:
-slide x, slide y, slide z and hinge yaw. It is solid against the floor and against
-every other shard, it thrusts on all three axes, and it docks on six lattice faces.
+Each module is a **central ball** of diameter 12.6 mm with four degrees of freedom:
+slide x, slide y, slide z and hinge yaw. The ball is the connector and the collision
+shape, so two docked balls touch at exactly one pitch (12.6 mm) in x, y and z and can
+latch in up to six directions (+/-x, +/-y, +/-z).
 
 ## The module
 
 The art follows the film's microbot and the printed model at
 https://makerworld.com/en/models/64069-big-hero-6-hiro-s-bot-with-happy-angry-faces:
-a plain ball in the middle, then on each side a rounded bulb seated in the ball
-carrying a tapered octagonal prism with a rounded nose. The bot is 2.4:1 length to
-width: ball diameter 12.6 mm, bulb 9 mm across, taper 9.6 mm across corners at its
-base and 3.7 mm at the nose, arm tips at 14.8 mm. Everything stays inside the
-30 mm x 12.6 mm collision cell.
+a plain central ball, then two arms on opposite sides of the ball, at 90 degrees to
+the +-X docking faces. Each arm is a rounded bulb seated in the ball, carrying a
+tapered octagonal prism with a rounded nose. Proportions, in ball diameters:
 
-The ball is a **joint**. The two arms are separate parts hung on it: each swivels
-about the ball in two axes, yaw plus or minus 26 degrees and pitch plus or minus 14
-degrees at full travel, and slides up to 3 mm out of its socket while the bulb
-stays engaged in the ball, so it can move apart without detaching. A latched arm
-retracts and locks, a free arm sits open. The collision body stays one cell, so
-articulation can never make two bots clip.
+- ball diameter 12.6 mm (the pitch and the collision shape),
+- bulb 9 mm across at 6.45 mm from the centre,
+- octagonal taper from 9.6 mm across corners at 8.1 mm to 3.7 mm at the tip,
+- arm tips at 21.83 mm: 43.65 mm tip to tip, **3.46 : 1 length to width** like the
+  print, and 50% longer reach than the earlier 30 mm shard art (which stopped at
+  14.8 mm per side, 2.4 : 1).
+
+The arms are art: the physics body is the ball. They are drawn as a separate part on
+the ball joint and slide up to 3 mm out of the socket while the bulb stays seated. A
+free module keeps its arms open; a moving one extends them; a docked module locks
+them in. When a module has a **latched neighbour along one arm's axis** (+-local Y),
+that arm stows: it retracts into the ball, so dense 2D walls and blocks pack ball to
+ball with no arm passing through a neighbour. Blocks keep only their outward arms,
+chains and towers keep theirs out.
 
 Each docked group gets one face, like the printed heads: the lead bot of the group
 wears a round yellow happy or red angry face disc on top of its ball. Single bots
 stay plain black.
 
+## Swarm scale and any shape
+
+- **Any lattice**: `Lattice` accepts ASCII rows (one layer) or a list of layers
+  directly, or `register_shape(name, layers)` to add a named one. Presets include
+  `block6`, `tee5`, `stair6`, `wall7`, `stack4`, `pyramid6`, `tower6`, `cube8`.
+- **Linear model cost**: welds are allocated per lattice link (O(n)), not per body
+  pair, and are bound to module pairs at reset. Contacts stay on for every pair;
+  a welded pair's balls touch at zero penetration so contact and weld agree. There
+  is no per-cluster contact mask and no group cap.
+- **Fixed observation for any n**: 53 floats per module: 11 own terms (slot error,
+  heading, velocity, yaw rate, time left, dock fraction) plus the 7 nearest other
+  modules (relative position, relative heading, latched flag). No all-pairs term, so
+  a policy sees the same shape for 4 or 4000 modules.
+- **Viewer for massive swarms**: `web/stage.js` draws every part with six
+  `InstancedMesh`es (ball, bulb, prism, nose, seam, shadow) plus a small pool of
+  face discs. Draw calls stay constant and frame cost grows linearly with n; one
+  code path covers 4 modules or thousands.
+
+## Brain-computer interface / swarm intent
+
+A BCI should not command thousands of thrusters. `microbot_rl/intent.py` is the
+adapter between a decoded intent and the plant:
+
+- `SwarmIntent`: mode (`idle`, `shape`, `goto`), shape (name or ASCII), origin,
+  yaw, goal, decoder confidence and throttle.
+- `from_bci(vec)` maps a normalised decoder vector `(x, y, shape index, confidence)`
+  to an intent; below the confidence gate the swarm holds still. Replace this one
+  function when the headset and electrode map exist.
+- `apply_intent(env, intent)` retargets an env to any shape with the same module
+  count (and no more links than the model has weld slots) without rebuilding the
+  MuJoCo model, placing it at the intent's origin and yaw.
+- `IntentCommander` runs one intent at a time: retargets, picks the low-level
+  controller (`Sequencer` for shapes, a supplied policy for `goto`), gates actions
+  by throttle and returns the per-module action array.
+
 ## Tasks
 
-1. Assemble (block6): a flat structure on the floor.
-2. Stack / assemble vertically (stack4, tower6): shards thrust up onto the cells
-   above a finished row.
-3. Walk (--task walk): a docked line releases its rear module, thrusts it over the
-   body, sets it down in front and re-latches, one step at a time.
+1. Assemble (block6): a 2x3 block of balls on the floor.
+2. Stack / assemble vertically (stack4, tower6, pyramid6): balls thrust up and dock
+   ball on ball in the layer above.
+3. Walk (`--task walk`): a welded line releases its rear module, thrusts it over the
+   body, sets it down in front and re-latches, one step at a time, until its
+   centroid reaches the goal.
 
 ## Run it
 
@@ -57,9 +102,8 @@ Step 4 builds runs/index.html; step 5 serves it, gzipped.
 
 The app is one page: task buttons (walk, stack, assemble) play the recorded rollout
 live in the browser with a dock counter, a timeline and orbit controls. Nothing is
-pre-rendered as video; the first load is about 150 kB compressed, three.js included.
-three.js is not vendored: the build fetches three 0.160 once through
-microbot_rl.deps and verifies its sha256.
+pre-rendered as video. three.js is not vendored: the build fetches three 0.160 once
+through `microbot_rl.deps` and verifies its sha256.
 
 The same page is published on GitHub Pages by `.github/workflows/pages.yml`: on
 every push to `main` it installs the package, records the three rollouts, copies
@@ -71,50 +115,56 @@ at the matching CDN build) and deploys it. To preview that build locally:
 
 The first command writes `docs/`; the second serves it.
 
-Without `runs/v2/block6b/best.pt` the Assemble button falls back to the scripted
-assembler and says so in the app.
+The Assemble button uses `runs/v2/block6b/best.pt` if it exists **and** loads on the
+current plant; otherwise (missing torch, missing file, or a checkpoint trained on
+the old 30 mm shard plant) it falls back to the scripted assembler and says so in
+the app.
 
 ## What is simulated
 
 - Thrust, not hover: the vertical channel is a fraction of a 2 g lift budget, so 0
-  is thrusters off and the shard falls and rests on the floor, about 0.49 holds its
-  weight, 1 climbs. Lift is cut 60 mm above a slot.
-- Real contacts: box bodies, 240 Hz physics with a 120 Hz control tick, floor
-  friction 0.20 and shard-on-shard 0.05 so a jam can slide out.
+  is thrusters off and the module falls and rests on the floor or the ball below
+  it, about 0.49 holds its weight, 1 climbs. Lift is cut 60 mm above a slot.
+- Real contacts: sphere bodies (the ball), 240 Hz physics with a 120 Hz control
+  tick, floor friction 0.20 and ball-on-ball 0.05 so a graze slides out.
 - A latched pair is a weld equality activated on latch, from the measured relative
   pose, so a lattice-exact dock stays lattice-exact under gravity.
-- Contact masking per welded cluster lets welds and collisions coexist.
-- Passive magnets: 0.12 N inside 14 mm of contact between lattice-adjacent pairs.
-- Docking: six directions, 15 mm capture radius, 6 mm height, 17 degrees yaw.
+- Passive magnets: 0.010 N on approach inside 6 mm beyond contact between
+  lattice-adjacent pairs at the same height.
+- Docking: six directions, 5.5 mm capture radius, 4 mm height, 20 degrees yaw.
+- Mass: 1.5 g per 12.6 mm ball at density 1400 kg/m^3 (arms are visual).
 
-Verified on the current plant by scripted probes rather than a learned policy: an
-idle shard stays at -0.01 mm for 1.5 s; a shard thrust up and cut returns to -0.0
-mm; two shards driven at each other stop at 29.94 mm centre distance instead of
-overlapping; stack4 puts two shards on the floor at 0.0 mm and two on top at 12.5
-mm; a placed tower6 holds 7/7 welds with 0.09 mm RMS after a second of gravity.
+Verified locally on the current plant (scripted probes, not a learned policy):
+block6 docks 7/7 with 1.8 mm RMS and `formed` true; stack4 (2x2, two layers) docks
+4/4 with 1.8 mm RMS and `formed` true; pyramid6 docks 4/4 with 1.8 mm RMS; the walk
+gait moves the line's centroid from 60 mm to 19.9 mm from the goal (`formed` true)
+with 2 of 3 welds re-latched; the 12.6 mm ball schema builds and steps for 32-module
+custom shapes; dynamic weld binding works in MuJoCo 4.2.
 
 ## Status, honestly
 
-The plant is done; the policies are not. The best flat-assembly run (v2/block6b,
-2500 iterations) reaches 0.37 mean docked and 43 mm RMS, a partial block. The
-scripted stack, assemble and walk demos in the app are hand-written controllers on
-the same physics, and they are also partial: walk docks 3/3 and travels about 30 mm
-per cycle, while stack and assemble stop at 1/4 and 1/7. Retraining on this plant is
-the open work.
+The plant, the art, the arbitrary-lattice and intent layers are in place; the
+learned policy is not retrained yet. The old v2/block6b checkpoint was trained on
+the 30 mm shard plant and does not load against the new 12.6 mm ball plant (different
+geometry, new 53-float local observation), so the app falls back to the scripted
+assembler for Assemble. The scripted stack and assemble demos now complete their
+structures; the scripted walk reaches the goal threshold but re-latches 2 of 3
+welds. Retraining PPO on the new plant is the open work.
 
 ## Layout
 
 - `microbot_rl/config.py` - every mechanical number the sim assumes
-- `microbot_rl/model.py` - MJCF generation
-- `microbot_rl/env.py` - thrust, contacts, welds, magnets, reward, observations
+- `microbot_rl/model.py` - MJCF generation (12.6 mm spheres, O(n) weld slots)
+- `microbot_rl/env.py` - thrust, contacts, welds, magnets, reward, local observations
 - `microbot_rl/walk.py` - the walking task
-- `microbot_rl/lattice.py` - target shapes as ASCII maps, adjacency, slot offsets
+- `microbot_rl/lattice.py` - target shapes as ASCII maps or layers, adjacency, slot offsets
+- `microbot_rl/intent.py` - BCI / swarm-intent layer: intent record, decoder adapter, retargeting
 - `microbot_rl/policy.py`, `ppo.py`, `normalizer.py` - the learning stack
 - `microbot_rl/train.py`, `evaluate.py`, `export_onnx.py` - train, measure, deploy
 - `microbot_rl/render.py` - headless plan view plus the rollout JSON the app reads
 - `microbot_rl/scripted.py`, `gait.py` - the scripted demos
 - `microbot_rl/app.py`, `deps.py`, `pages.py` - build the app, fetch three.js, build `docs/` for GitHub Pages
-- `microbot_rl/web/` - index.html, app.css, app.js, stage.js
+- `microbot_rl/web/` - index.html, app.css, app.js, stage.js (instanced viewer)
 - `docs/` - local build of the static Pages site (CI builds its own copy)
 - `.github/workflows/pages.yml` - records the rollouts in CI and deploys Pages
 - `design/MODULE_SPEC.md` - the physical module this sim implies (CAD/PCB handover)
