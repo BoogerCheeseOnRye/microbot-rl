@@ -4,7 +4,7 @@ Train magnetically self-assembling microbot modules in simulation: a MuJoCo plan
 PPO, checkpoints, rendered rollouts, an ONNX export, and a task-button three.js app.
 
 **Live 3D lab:** https://boogercheeseonrye.github.io/microbot-rl/ - open it in a
-browser, press Walk, Stack or Assemble, and watch the recorded rollout play in 3D.
+browser, press Walk or Assemble, and watch the recorded ground rollout play in 3D.
 
 A swarm of 25 mm ball modules starts scattered around a target lattice. One shared
 policy can drive every module from its own fixed-size local observations, and as two
@@ -12,18 +12,19 @@ balls touch their keyed faces they latch into a weld, after which the group move
 one rigid structure. Any shape made of face-connected voxels on the lattice can be
 the target, not just the presets.
 
-**Build baseline: 25 mm ball, ~12.3 g, 196 mN thrust, EPM latches.** The first
-12.6 mm / 1.5 g / 45 mN flying draft is retired: it could not fit thrusters,
-cell, magnets, PCB and arms, and its 43.65 mm arms could not pack at 12.6 mm
-pitch. See `design/MODULE_SPEC.md` for the stress test, show-stoppers, measured
-prototype gates and the rejected numbers.
+**Build baseline: 25 mm ball, ~12.3 g, ground-only arm traction, EPM latches.**
+The earlier thruster/flight plant is retired: modules have no vertical thrust and
+no hover. They drive on the floor with arm traction, so every live rollout stays
+on the ground. See `design/MODULE_SPEC.md` for the stress test, show-stoppers,
+measured prototype gates and the rejected numbers.
 
 Each module is a **central ball** of diameter 25 mm with four degrees of freedom:
 slide x, slide y, slide z and hinge yaw. The ball is the connector and the collision
 shape, so two docked balls touch at exactly one pitch (25 mm) in x, y and z and can
-latch in up to six directions (+/-x, +/-y, +/-z). The plant has real thrust, real
-contacts, passive capture magnets, a keyed funnel, EPM latches with finite hold
-strength, rotor spin-up lag, sensor noise and an EPM release pulse.
+latch in up to six directions (+/-x, +/-y, +/-z). The plant has real contacts,
+passive capture magnets, a keyed funnel, EPM latches with finite hold strength,
+sensor noise and an EPM release pulse. Vertical motion is gravity only: the z
+action is ignored and the arm force is zero above the floor-contact tolerance.
 
 ## The module and the arms
 
@@ -38,12 +39,12 @@ the +/-X docking faces. Proportions, in ball diameters:
 - film arm tips at 21.83 mm: 43.65 mm tip to tip, **3.46 : 1 length to width** like
   the print.
 
-The arms are **film art, not a buildable mechanism in the sim**. They are drawn on
-the viewer and slide visually, but the collision body is the ball. The hardware
-design requires fold-flat or telescoping arms that fit inside the ball envelope
-when stowed: a rigid arm on a 25 mm ball reaches 43 mm from the centre and passes
-through any neighbour ball along its axis. A module with a latched neighbour along
-one arm's axis hides/stows that arm in the viewer so dense blocks pack ball to ball.
+The arms are the **ground traction actuator** in this baseline: in the physics
+they are a planar arm-traction abstraction (only active while the ball is
+grounded), not separate articulated MuJoCo bodies. In the viewer they slope down
+to the floor and row there like oars, with the tips kept at floor height. The
+collision body is still the ball, and a module with a latched neighbour along one
+arm's axis hides/stows that arm so dense blocks pack ball to ball.
 
 ## Swarm scale and any shape
 
@@ -60,12 +61,11 @@ one arm's axis hides/stows that arm in the viewer so dense blocks pack ball to b
 - **Viewer for massive swarms**: `web/stage.js` draws every part with six
   `InstancedMesh`es (ball, bulb, prism, nose, seam, shadow). Draw calls stay
   constant and frame cost grows linearly with n; one code path covers 4 modules
-  or thousands. Arms flap up and down and pump in and out during motion,
-  including while airborne. Up to 128 modules arms hide from an exact 3D
-  arm-vs-ball test of the tilted pose; for larger swarms a 3D spatial-hash
-  proximity rule hides both arms whenever any other ball centre is within the
-  2.618 x size maximum arm reach, keeping the same no-intersection guarantee
-  without a per-pair arm test.
+  or thousands. Arms sweep fore/aft on the floor, rowing with the commanded
+  motion. Up to 128 modules arms hide from an exact 3D arm-vs-ball test of the
+  swept pose; for larger swarms a 3D spatial-hash proximity rule hides both arms
+  whenever any other ball centre is within the 2.618 x size maximum arm reach,
+  keeping the same no-intersection guarantee without a per-pair arm test.
 
 ## Brain-computer interface / swarm intent
 
@@ -86,12 +86,15 @@ adapter between a decoded intent and the plant:
 
 ## Tasks
 
-1. Assemble (block6): a 2x3 block of balls on the floor.
-2. Stack / assemble vertically (stack4, tower6, pyramid6): balls thrust up and dock
-   ball on ball in the layer above.
-3. Walk (`--task walk`): a welded line releases its rear module with an EPM pulse,
-   thrusts it over the body, sets it down in front and re-latches along the line
-   axis, one step at a time, until its centroid reaches the goal.
+1. Walk (`--task walk`): a welded line of four modules rows its arms on the floor
+   and crawls its centroid to the goal. No release, no thrust, no lift.
+2. Assemble (block6): a 2x3 block of balls on the floor, driven by the ground-only
+   PPO policy (or the scripted ground crawler if the checkpoint fails its probes).
+
+The Stack demo is not in the app: two-layer stacking needs a lift mechanism, and
+this ground-only arm plant has no vertical actuation. The legacy thruster code
+and vertical shapes remain behind `EnvConfig(arm_drive=False)` for old tests and
+future arm-lift work.
 
 ## Run it
 
@@ -105,7 +108,7 @@ From the repo root (any Python >= 3.10):
 
 Step 4 builds runs/index.html; step 5 serves it, gzipped.
 
-The app is one page: task buttons (walk, stack, assemble) play the recorded rollout
+The app is one page: task buttons (walk, assemble) play the recorded rollout
 live in the browser with a dock counter, a timeline and orbit controls. Nothing is
 pre-rendered as video. three.js is not vendored: the build fetches three 0.160 once
 through `microbot_rl.deps` and verifies its sha256.
@@ -124,27 +127,25 @@ The Assemble button uses `checkpoints/block6_25mm.pt` (stored in the repo as 17
 binary pieces `checkpoints/block6_25mm.pt.part-*`, stitched by the app when the
 full file is absent) only if it loads on the current plant, **and** forms the
 shape on probe seeds 7 and 0 within 1200 steps; otherwise it falls back to the
-scripted assembler and says so in the app.
-That checkpoint is a PPO policy trained on the 25 mm plant for `block6`: a
-behavior-cloning warm start from a local target-seeking controller (breakaway
-push, yaw breakaway, fly-over), then 80 PPO iterations (40,960 steps, lr 1e-5,
-gamma 0.995, success-weighted reward). The final PPO iterate ends training with
-1.00 stochastic success, 0.3 mm mean RMS and KL ~0; deterministic evaluation is
-40/40 on seeds 0-19 and 100-119, and 97/100 on held-out seeds 100-199 (117/120
-unique seeds formed, 0.24 mm mean RMS on the validation set; the app seed 7
-rollout docks 7/7 at 0.19 mm RMS). Pure PPO from scratch did not reach a reliable
-policy within the CPU budget, and the old 12.6 mm checkpoint is stale and not
-used.
+scripted ground crawler and says so in the app.
+That checkpoint is a PPO policy trained earlier on the 25 mm thruster plant for
+`block6` (behavior-cloning warm start plus 80 PPO iterations, 40,960 steps). Run
+on the new ground-only arm plant, it stays at z <= 0.07 mm, passes both app probes
+(seeds 7 and 0) and forms 13/22 sampled seeds (7, 0 and 10-29) at 0.2 mm mean RMS
+when it forms. The seed 7 app rollout docks 7/7 at 0.18 mm RMS. Resuming PPO on
+the ground plant was tried (100 iterations at lr 3e-4, then a low-rate run); it
+degraded held-out success, so those checkpoints were not adopted. A pure PPO
+restart cannot make arms exist physically; the ground plant and a ground-aware
+training run are the prerequisite.
 
 ## What is simulated
 
 - **Mass and size**: 25 mm ball, 12.27 g (sphere 8.18 cm³ at 1500 kg/m³);
   pitch 25 mm in x, y and z.
-- **Thrust**: 196 mN budget (16 m/s², 1.6 g) with a 40 ms first-order rotor lag;
-  planar 6 m/s² authority, vertical 16 m/s² total (6.2 m/s² net climb at full),
-  yaw 150 rad/s²; planar and vertical pull share one 3D force budget and `a_z` is
-  never negative. Vertical motion is a thrust force, not a hover; lift is cut
-  2.5 pitches above a slot.
+- **Actuation**: ground-only planar arm traction with 6 m/s² authority and
+  150 rad/s² yaw; no vertical thrust and no lift. Arm force is applied only while
+  the ball underside is within 2 mm of the floor; the z action is ignored and
+  gravity holds every module down.
 - **Real contacts**: sphere bodies (the ball), 240 Hz physics with a 120 Hz control
   tick, floor friction 0.20 and smooth shell friction 0.08.
 - **Passive capture magnets**: up to 0.060 N (60 mN), mutual, pulling a pair
@@ -158,49 +159,48 @@ used.
   0.7° yaw and 1.0 mm height, so the weld freezes a seated pose.
 - **EPM latches**: finite hold strength of 1.0 N force and 8 mN·m bending/peel
   load per face (0.4 N shear); the sim breaks any weld whose constraint load
-  exceeds those limits. This is what lets a 12.3 g module carry a 2×2×2 cube
-  and limits cluster acceleration, instead of an infinite rigid weld.
+  exceeds those limits. This is what limits cluster acceleration and lets a
+  12.3 g module carry loads, instead of an infinite rigid weld.
 - **Loop-closing links** (both balls already in one welded cluster) latch by
   contact with the small bend the welds built in: up to 1.6 mm radial gap,
   2.0 mm sideways, 1.0 mm height and 2.3° yaw.
-- **EPM release**: the Walk task opens one latch with a 30 ms, 0.08 J pulse,
-  with a short grace timer before that face can latch again.
+- **EPM release**: the release channel and pulse model remain in `WalkEnv` for
+  API compatibility with old checkpoints, but the live ground crawl does not use
+  them; all four modules row as one welded line.
 - **Sensor noise**: 0.15 mm position and 0.2° yaw on the own and neighbour
   observation terms. This assumes an external motion-capture lab; onboard-only
   hardware needs a different observation (see `design/MODULE_SPEC.md`).
 - **No teleport snap**: magnets, keyed funnel and contacts bring the balls
   together; the latch only freezes the pose physics reached.
 
-Verified locally on the current 25 mm plant (scripted assembler, no snap):
-block6, stack4 (2x2, two layers), pyramid6, cube8 (2x2x2) and tee5 each form on
-all 250 seeds tested (seeds 0-249, 1250/1250 runs), with 0.09-1.54 mm RMS,
-315-802 steps, and 0 broken welds. Pair, line4, stair6, wall7 and tower6 also
-form on 20/20 seeds each (0.09-1.12 mm RMS). The app's seed 7 rollouts after the
-25 mm PPO build: block6 uses the learned PPO policy and docks 7/7 with 0.19 mm
-RMS and `formed` true (10.0 s, 1200 steps); stack4 4/4 with 0.25 mm RMS; the
-walk gait moves the line centroid from 80 mm to 5.6 mm from the goal in 5.52 s,
-relatches 3 of 3 welds and uses three EPM pulses (0.24 J total), `formed` true.
-The exported scene records per-frame actions so the viewer draws thruster jets
-from the same commands the physics applied; arms are film art and flap up/down
-and slide in/out while a module moves, including while airborne. An arm hides
-only when its drawn tilted shape (bulb, taper, nose and seam) would touch
-another ball, grounded or not. The check runs against the actual 3D ball centres
-on every frame; in the Walk, Assemble and Stack rollouts no visible arm
-intersects a ball.
+Verified locally on the current 25 mm ground-only plant (arm crawl, no snap):
+the app seed 7 Walk rollout moves the welded line to the goal in 1.73 s (207
+steps), docked 3/3, `formed` true; the Assemble rollout uses the PPO checkpoint,
+docks 7/7 at 0.18 mm RMS, `formed` true over 10.0 s (1200 steps). Across every
+recorded frame the maximum module underside height is 0.02 mm for Walk and
+0.07 mm for Assemble, and every exported frame has z present; there is no lift,
+hover or airborne phase. The viewer draws no thruster jets. Arms slope down to
+the floor and row fore/aft; the tip lowest point stays within ~0.15-7.7 mm of
+the floor as arms extend/retract. An arm hides when its swept drawn shape (bulb,
+taper, nose and seam) would touch another ball. The exact 3D check runs against
+the actual ball centres every frame; in the Walk and Assemble rollouts a
+simulation of that exact hiding logic found 0 visible arm-ball intersections
+(every frame and every second frame). The earlier Stack and vertical assembly
+claims were for the old thruster plant and do not apply to this ground build.
 
 ## Status, honestly
 
-The plant, art, arbitrary-lattice and intent layers are in place on the 25 mm
-baseline. **The `block6` Assemble policy is trained on this plant**
-(`checkpoints/block6_25mm.pt`, PPO fine-tuned after behavior-cloning warm start)
-and wired behind the quality gate; it forms 117/120 evaluated seeds, and the app
-still falls back to the scripted assembler if the checkpoint is missing or fails
-its two probe seeds. The stack and walk demos remain scripted and complete their
-structures and relatch all welds. The viewer now shows cyan thruster jets from
-the recorded actions and flaps the film-art arms during motion, hiding an arm
-when its drawn pose would touch another ball; the plant itself still has no arm
-collisions (arms are presentation only, fold-flat in hardware). The current observation still assumes external
-motion capture; an onboard-only swarm is not solved.
+The live plant is ground-only: arms are a planar traction abstraction (not
+separate articulated MuJoCo bodies), there is no vertical thrust/hover, and the
+viewer shows no jets. Walk is scripted arm crawl; Assemble uses the retained PPO
+checkpoint and passes its two app probes, though its held-out ground-plant
+success is 13/22 on the sampled seeds (it was trained on the earlier thruster
+plant, and the resumed ground-plant PPO runs did not beat it). The Stack demo is
+removed from the app because stacking needs a lift mechanism this plant does not
+have. If you want reliable ground-plant PPO, the next step is a ground-aware
+warm start (behavior cloning from `GroundSequencer`) plus PPO. The current
+observation still assumes external motion capture; an onboard-only swarm is not
+solved.
 See `design/MODULE_SPEC.md` for what is realistic at this scale, what is not,
 and the 2-10 module prototype plan that can falsify the remaining numbers.
 
