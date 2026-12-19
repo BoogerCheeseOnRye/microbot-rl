@@ -40,9 +40,9 @@ TASKS = [
         shape="stack4", steps=1200, seed=7,
     ),
     dict(
-        id="assemble", label="Assemble", sub="6 modules · scripted assembler",
-        note="Ball lattice block: each module thrusts to its slot, docks ball-to-ball and the 2x3 block closes.",
-        shape="block6", steps=1200, seed=7, ckpt="runs/v3/block6/best.pt",
+        id="assemble", label="Assemble", sub="6 modules · PPO policy",
+        note="Trained PPO policy: each module flies itself to its slot, aligns with the keyed funnel and latches ball-to-ball into the 2x3 block.",
+        shape="block6", steps=1200, seed=7, ckpt="checkpoints/block6_25mm.pt",
     ),
 ]
 
@@ -53,11 +53,10 @@ def _env_and_policy(task: dict):
 
         env, pol = env_and_gait(task["steps"])
         return env, pol, False
-    # a trained checkpoint is only used if it loads on this plant AND beats the
-    # scripted assembler on a quick probe (formed on both probe seeds).  No PPO
-    # policy has been trained on the 25 mm baseline yet (the old 12.6 mm
-    # checkpoint is stale), so the probe falls back to the scripted assembler.
-    # Missing file, missing torch or a shape mismatch also fall back.
+    # the learned policy is used only if it loads on this plant AND forms the
+    # shape on both probe seeds.  Missing file, missing torch or a shape mismatch
+    # also fall back to the scripted assembler, so the demo never shows a broken
+    # rollout.
     ckpt = ROOT / task["ckpt"] if task.get("ckpt") else None
     if ckpt is not None and not ckpt.exists():
         ckpt = None
@@ -152,12 +151,14 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
                 "rms_mm": data["rms_mm"], "formed": data["formed"],
                 "fallback": None,
             }
+        if task.get("ckpt"):
+            entry["policy"] = "scripted" if stats.get("fallback") else "ppo"
         if task.get("ckpt") and stats.get("fallback"):
             entry["sub"] = f"{task['shape']} · scripted assembler"
-            entry["note"] = ("Scripted assembler on the 25 mm baseline. PPO has not been "
-                             "trained on this plant yet, so no learned checkpoint is used. "
-                             "Every motion is thrust and contact; the keyed funnel and EPM latch "
-                             "only freeze the seated pose the physics reached.")
+            entry["note"] = ("The learned checkpoint did not pass the quality gate on this "
+                             "build, so this rollout uses the scripted assembler on the 25 mm "
+                             "baseline. Every motion is thrust and contact; the keyed funnel and "
+                             "EPM latch only freeze the seated pose the physics reached.")
         stats.pop("fallback", None)
         entry.update(stats)
         manifest.append(entry)
