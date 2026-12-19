@@ -31,18 +31,18 @@ ASSETS = ("index.html", "app.css", "app.js", "stage.js", "three.module.min.js")
 TASKS = [
     dict(
         id="walk", label="Walk", sub="4 modules · scripted gait",
-        note="Lift, drift, settle: the swarm walks to the goal and welds into a line.",
+        note="Lift, drift, settle: the welded line walks its centroid to the goal, one ball pitch per step.",
         env="walk", steps=900, seed=3,
     ),
     dict(
         id="stack", label="Stack", sub="4 modules · scripted assembler",
-        note="Two layers: each module climbs onto the one below it and latches.",
-        shape="stack4", steps=1000, seed=7,
+        note="Two layers: each ball climbs over the body, drops onto the ball below it and latches.",
+        shape="stack4", steps=1200, seed=7,
     ),
     dict(
-        id="assemble", label="Assemble", sub="6 modules · learned PPO",
-        note="A PPO policy, not a script: it closes part of the block on its own, then stalls.",
-        shape="block6", steps=400, seed=7, ckpt="runs/v2/block6b/best.pt",
+        id="assemble", label="Assemble", sub="6 modules · scripted (PPO retrain pending)",
+        note="Ball lattice block: each module flies to its slot, docks ball-to-ball and the 2x3 block closes.",
+        shape="block6", steps=1200, seed=7, ckpt="runs/v2/block6b/best.pt",
     ),
 ]
 
@@ -51,33 +51,43 @@ def _env_and_policy(task: dict):
     if task.get("env") == "walk":
         from .gait import env_and_gait
 
-        return env_and_gait(task["steps"])
+        env, pol = env_and_gait(task["steps"])
+        return env, pol, False
     # the trained checkpoint lives in runs/, which is not committed: a fresh clone
-    # or CI builds the scenes and falls back to the scripted assembler
+    # or CI builds the scenes and falls back to the scripted assembler.  A
+    # checkpoint trained on the old 30 mm shard plant does not match the 12.6 mm
+    # ball plant (different geometry, 53-float local observation), so any load or
+    # shape mismatch also falls back to the scripted assembler.
     ckpt = ROOT / task["ckpt"] if task.get("ckpt") else None
     if ckpt is not None and not ckpt.exists():
         ckpt = None
-    steps = task["steps"] if ckpt is not None or task["id"] != "assemble" else 1000
-    env = make_env(task["shape"], seed=0, max_steps=steps)
+    env = make_env(task["shape"], seed=0, max_steps=task["steps"])
     if ckpt is not None:
-        import torch
+        try:
+            import torch
 
-        from .evaluate import load_policy
+            from .evaluate import load_policy
 
-        net, norm, _ = load_policy(str(ckpt))
-
-        def policy(obs, _t: int = 0):
+            net, norm, _ = load_policy(str(ckpt))
             with torch.no_grad():
-                act, _, _ = net.act(torch.as_tensor(norm(obs)), deterministic=True)
-            return act.numpy().astype(np.float64)
+                test = net.act(torch.as_tensor(norm(env.obs())), deterministic=True)[0]
+            if tuple(test.shape) != (env.n, env.act_dim):
+                raise ValueError(f"checkpoint action shape {tuple(test.shape)} != {(env.n, env.act_dim)}")
 
-        return env, policy
-    return env, Sequencer(env)
+            def policy(obs, _t: int = 0):
+                with torch.no_grad():
+                    act, _, _ = net.act(torch.as_tensor(norm(obs)), deterministic=True)
+                return act.numpy().astype(np.float64)
+
+            return env, policy, False
+        except Exception as exc:  # missing torch, old checkpoint, shape mismatch
+            print(f"  checkpoint fallback ({type(exc).__name__}: {exc})")
+    return env, Sequencer(env), True
 
 
 def build_scene(task: dict, path: Path) -> dict:
     """Roll the task out once and write its 3D scene. Returns the headline numbers."""
-    env, policy = _env_and_policy(task)
+    env, policy, fallback = _env_and_policy(task)
     export_scene(env, policy, path, seed=task["seed"])
     data = json.loads(path.read_text())
     return {
@@ -87,6 +97,7 @@ def build_scene(task: dict, path: Path) -> dict:
         "pairs": data["total_pairs"],
         "rms_mm": data["rms_mm"],
         "formed": data["formed"],
+        "fallback": fallback,
     }
 
 
@@ -110,10 +121,6 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
         if only and task["id"] not in only:
             continue
         entry = {k: task[k] for k in ("id", "label", "sub", "note") if k in task}
-        if task.get("ckpt") and not (ROOT / task["ckpt"]).exists():
-            entry["sub"] = f"{task['shape']} · scripted (PPO checkpoint not in this checkout)"
-            entry["note"] = ("Scripted fallback: the learned checkpoint lives in runs/ and is not "
-                             "committed, so this button plays the scripted assembler.")
         entry["scene"] = f"scenes/{task['id']}.json"
         target = runs / entry["scene"]
         if scenes or not target.exists():
@@ -128,7 +135,14 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
                 "seconds": round(len(data["frames"]) / data["fps"], 2),
                 "docked": data["docked"], "pairs": data["total_pairs"],
                 "rms_mm": data["rms_mm"], "formed": data["formed"],
+                "fallback": None,
             }
+        if task.get("ckpt") and stats.get("fallback"):
+            entry["sub"] = f"{task['shape']} · scripted assembler"
+            entry["note"] = ("Scripted assembler: the old 30 mm PPO checkpoint does not match "
+                             "the 12.6 mm ball plant (new 53-float local observation), so retrain "
+                             "to replace the script with a learned policy.")
+        stats.pop("fallback", None)
         entry.update(stats)
         manifest.append(entry)
 
