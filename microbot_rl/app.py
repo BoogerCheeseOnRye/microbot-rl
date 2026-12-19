@@ -52,13 +52,19 @@ def _env_and_policy(task: dict):
         from .gait import env_and_gait
 
         return env_and_gait(task["steps"])
-    env = make_env(task["shape"], seed=0, max_steps=task["steps"])
-    if task.get("ckpt"):
+    # the trained checkpoint lives in runs/, which is not committed: a fresh clone
+    # or CI builds the scenes and falls back to the scripted assembler
+    ckpt = ROOT / task["ckpt"] if task.get("ckpt") else None
+    if ckpt is not None and not ckpt.exists():
+        ckpt = None
+    steps = task["steps"] if ckpt is not None or task["id"] != "assemble" else 1000
+    env = make_env(task["shape"], seed=0, max_steps=steps)
+    if ckpt is not None:
         import torch
 
         from .evaluate import load_policy
 
-        net, norm, _ = load_policy(str(ROOT / task["ckpt"]))
+        net, norm, _ = load_policy(str(ckpt))
 
         def policy(obs, _t: int = 0):
             with torch.no_grad():
@@ -104,6 +110,10 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
         if only and task["id"] not in only:
             continue
         entry = {k: task[k] for k in ("id", "label", "sub", "note") if k in task}
+        if task.get("ckpt") and not (ROOT / task["ckpt"]).exists():
+            entry["sub"] = f"{task['shape']} · scripted (PPO checkpoint not in this checkout)"
+            entry["note"] = ("Scripted fallback: the learned checkpoint lives in runs/ and is not "
+                             "committed, so this button plays the scripted assembler.")
         entry["scene"] = f"scenes/{task['id']}.json"
         target = runs / entry["scene"]
         if scenes or not target.exists():
