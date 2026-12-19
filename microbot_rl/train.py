@@ -32,6 +32,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--shape", default="block6", choices=ALL_SHAPES)
     p.add_argument("--task", default="assemble", choices=["assemble", "walk"])
     p.add_argument("--iters", type=int, default=300)
+    p.add_argument("--max-steps", type=int, default=None,
+                   help="episode length in control ticks (default: EnvConfig.max_steps)")
+    p.add_argument("--gamma", type=float, default=None)
+    p.add_argument("--spawn-radius", type=float, default=None)
+    p.add_argument("--w-site", type=float, default=None)
+    p.add_argument("--w-align", type=float, default=None)
+    p.add_argument("--w-shape", type=float, default=None)
+    p.add_argument("--w-dock", type=float, default=None)
+    p.add_argument("--terminal-bonus", type=float, default=None)
+    p.add_argument("--ent-coef", type=float, default=None)
     p.add_argument("--rollout", type=int, default=256, help="env steps per iteration")
     p.add_argument("--hidden", type=int, default=128)
     p.add_argument("--lr", type=float, default=1e-3)
@@ -41,6 +51,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--preview-every", type=int, default=50)
     p.add_argument("--resume", default=None)
     p.add_argument("--quiet", action="store_true")
+    p.add_argument("--no-render", action="store_true",
+                   help="skip the final gif/mp4 render (checkpoints are still saved)")
     return p.parse_args()
 
 
@@ -63,7 +75,15 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     env_cfg = EnvConfig(shape=args.shape)
+    if args.max_steps is not None:
+        env_cfg.max_steps = int(args.max_steps)
     reward_cfg = RewardConfig()
+    for field in ("w_site", "w_align", "w_shape", "w_dock", "terminal_bonus"):
+        val = getattr(args, field)
+        if val is not None:
+            setattr(reward_cfg, field, float(val))
+    if args.spawn_radius is not None:
+        env_cfg.spawn_radius = float(args.spawn_radius)
     train_cfg = TrainConfig(
         iters=args.iters,
         rollout_steps=args.rollout,
@@ -72,6 +92,10 @@ def main() -> None:
         seed=args.seed,
         threads=args.threads,
     )
+    if args.gamma is not None:
+        train_cfg.gamma = float(args.gamma)
+    if args.ent_coef is not None:
+        train_cfg.ent_coef = float(args.ent_coef)
     if args.task == "walk":
         from .walk import WalkEnv
 
@@ -81,12 +105,17 @@ def main() -> None:
         env = MicroAssemblyEnv(env_cfg, reward_cfg, seed=args.seed)
         shape_label = args.shape
     norm = ObsNormalizer(env.obs_dim)
-    policy = ModulePolicy(env.obs_dim, env.act_dim, args.hidden)
+    hidden = args.hidden
+    ckpt = None
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+        hidden = int(ckpt.get("hidden", args.hidden))
+    train_cfg.hidden = hidden
+    policy = ModulePolicy(env.obs_dim, env.act_dim, hidden)
     optim = torch.optim.Adam(policy.parameters(), lr=train_cfg.lr, eps=1e-5)
 
     start_iter = 1
-    if args.resume:
-        ckpt = torch.load(args.resume, map_location="cpu")
+    if ckpt is not None:
         policy.load_state_dict(ckpt["policy"])
         if "optim" in ckpt:
             optim.load_state_dict(ckpt["optim"])
@@ -119,7 +148,7 @@ def main() -> None:
             "act_dim": env.act_dim,
             "shape": args.shape,
             "task": args.task,
-            "hidden": args.hidden,
+            "hidden": hidden,
             "norm": norm.state_dict(),
         }
         if not best:
@@ -243,12 +272,15 @@ def main() -> None:
 
     # final render + report --------------------------------------------------
     policy_fn = make_policy_fn(policy, norm)
-    final = render_episode(env, policy_fn, out / "trained.gif", out / "trained.mp4", seed=args.seed)
-    export_scene(env, policy_fn, out / "scene.json", seed=args.seed)
-    print(
-        f"\nfinal: formed={final['formed']} dock={final['dock_frac']:.2f} "
-        f"rms={final['rms_mm']:.1f}mm  ->  {out / 'scene.json'}"
-    )
+    if not args.no_render:
+        final = render_episode(env, policy_fn, out / "trained.gif", out / "trained.mp4", seed=args.seed)
+        export_scene(env, policy_fn, out / "scene.json", seed=args.seed)
+        print(
+            f"\nfinal: formed={final['formed']} dock={final['dock_frac']:.2f} "
+            f"rms={final['rms_mm']:.1f}mm  ->  {out / 'scene.json'}"
+        )
+    else:
+        print(f"\nfinal: render skipped -> {out / 'ckpt.pt'}")
     print("add it to the app with: python -m microbot_rl.app")
 
 
