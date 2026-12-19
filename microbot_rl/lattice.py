@@ -2,8 +2,9 @@
 
 Each '#' is one module in the finished structure.  Row 0 is the bottom row.
 Adjacent cells (orthogonal neighbours at one lattice pitch) are the pairs that
-are allowed to dock -- the central balls touch at one ball diameter (12.6 mm), so
-the lattice pitch is 12.6 mm in x, y and z and any set of voxels can be built.
+are allowed to dock -- the central balls touch at one ball diameter (25 mm on
+the build baseline), so the lattice pitch is one ball diameter in x, y and z
+and any set of voxels can be built.
 
 Single-layer shapes use the flat ``SHAPES`` map.  Shapes that need vertical
 assembly (modules stacking) are written as *layers*, bottom layer first, and live
@@ -104,7 +105,7 @@ class Lattice:
     """A target structure: slot centres (x, y, level), slot yaws, dock pairs."""
 
     def __init__(self, shape: str | Sequence[str] | Sequence[Sequence[str]] = "block6",
-                 pitch: float = 0.0126, z_step: float | None = None):
+                 pitch: float = 0.025, z_step: float | None = None):
         # vertical spacing is the ball diameter too: balls stack touching.
         # (Named z_step, not height: the shape parser below uses `height` for rows.)
         if isinstance(shape, str):
