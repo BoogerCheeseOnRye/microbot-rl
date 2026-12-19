@@ -18,7 +18,7 @@ writes.
 Modelling decisions worth knowing about:
 
 * The planar servo is an inertia-scaled acceleration demand, not a plain
-  velocity gain.  A 12.6 mm ball is ~1.5 g with a tiny yaw inertia, so a single
+  velocity gain.  A 25 mm ball is ~12.3 g with a small yaw inertia, so a single
   gain for both is unstable at a 5 ms step.
 * Vertical motion is a **thrust force** (``vz`` commands acceleration, no gravity
   compensation), so an idle module falls and rests on the floor or on whatever is
@@ -31,9 +31,9 @@ Modelling decisions worth knowing about:
   in 3D, so a module can be hauled onto the ball above or below it as well as
   sideways.
 * Every observation is **fixed size for any swarm size**: the module's own slot
-error, velocity, heading, time left and the collective dock fraction, plus the
-K nearest other modules (``cfg.obs_neighbours``).  There is no all-pairs term, so
-the policy sees the same shape for 4 modules or 4000.
+  error, velocity, heading, time left and the collective dock fraction, plus the
+  K nearest other modules (``cfg.obs_neighbours``).  There is no all-pairs term, so
+  the policy sees the same shape for 4 modules or 4000.
 """
 
 from __future__ import annotations
@@ -144,6 +144,8 @@ class MicroAssemblyEnv:
         self.perm = np.arange(self.n)
         self.targets = np.array(self.lattice.sites, dtype=np.float64)
         self.episode_return = 0.0
+        self.thrust_state = np.zeros(self.n)
+        self.broken_links = 0
         self._obs_cache = None
         self._deactivate_all_welds()
 
@@ -232,6 +234,8 @@ class MicroAssemblyEnv:
 
         self.steps = 0
         self.episode_return = 0.0
+        self.thrust_state = np.zeros(self.n)
+        self.broken_links = 0
 
         mujoco.mj_forward(self.model, self.data)
         self.perm = self._assign(self.poses())
@@ -249,19 +253,34 @@ class MicroAssemblyEnv:
         # 1. thrusters.  Planar and yaw are velocity servos (inertia-scaled so the
         #    tiny yaw axis stays stable).  Vertical is a real thrust force: a_z is the
         #    fraction of the lift budget, so 0 means thrusters off and gravity takes
-        #    over (an idle shard sits on the floor).  Holding height costs about
-        #    cfg.hover, i.e. ~1g of the 2g budget.
+        #    over (an idle module sits on the floor).  Rotors spin up and down with
+        #    first-order lag (thrust_tau), and planar + vertical pull from one shared
+        #    force budget, so the 2D/3D thrust vector is clipped to thrust_acc.
         ctrl = np.stack(
             [a[:, 0] * cfg.v_max, a[:, 1] * cfg.v_max,
-             a[:, 2] * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
+             np.clip(a[:, 2], 0.0, 1.0) * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
         )
         vel = self.velocities()
         acc = np.clip((ctrl - vel) / cfg.servo_tau, -self.acc_limit, self.acc_limit)
         qfrc = self.dof_inertia * acc
-        qfrc[:, 2] = self.mass * cfg.thrust_acc * a[:, 2]
-        # no controller may fly a shard off into the room: a shard well above its slot
+        az = np.clip(a[:, 2], 0.0, 1.0)
+        if cfg.thrust_tau > 0.0:
+            alpha = 1.0 - math.exp(-self.dt_ctrl / cfg.thrust_tau)
+            self.thrust_state = self.thrust_state + (az - self.thrust_state) * alpha
+        else:
+            self.thrust_state = az.copy()
+        qfrc[:, 2] = self.mass * cfg.thrust_acc * self.thrust_state
+        plan_f = np.linalg.norm(qfrc[:, :2], axis=1)
+        tot_f = np.sqrt(plan_f ** 2 + qfrc[:, 2] ** 2)
+        budget = self.mass * cfg.thrust_acc
+        over = tot_f > budget
+        scale = np.ones(self.n)
+        scale[over] = budget[over] / tot_f[over]
+        qfrc[:, :2] *= scale[:, None]
+        qfrc[:, 2] *= scale
+        # no controller may fly a module off into the room: a module well above its slot
         # has its lift cut and drops back under gravity
-        adrift = (self.z - self.targets[:, 2]) > 0.06
+        adrift = (self.z - self.targets[:, 2]) > 2.5 * cfg.pitch
         qfrc[adrift, 2] = 0.0
         if self.lock_docked_thrusters:
             for cluster in self.clusters:
@@ -280,6 +299,8 @@ class MicroAssemblyEnv:
         #    cluster is already fixed relative to itself: the two pulls cancel.
         self.data.xfrc_applied[:] = 0.0
         v3 = self.velocities()[:, :3]
+        pose_all = self.poses()
+        w_all = self.velocities()[:, 3]
         for i, j, off in self.pairs:
             if (i, j) in self.welded:
                 continue
@@ -301,10 +322,23 @@ class MicroAssemblyEnv:
             drag = cfg.mag_drag * (v3[j] - v3[i])
             self.data.xfrc_applied[self.body_ids[i], :3] += -f * u + drag
             self.data.xfrc_applied[self.body_ids[j], :3] += f * u - drag
+            # keyed pole pads: inside the funnel the magnet pair also turns the
+            # balls into yaw register (damped), so the yaw latch is not a hairline
+            if e < cfg.capture_tol:
+                ddyaw = float(wrap_angle(pose_all[j, 2] - pose_all[i, 2]))
+                if abs(ddyaw) < cfg.capture_angle:
+                    key_t = float(np.clip(cfg.key_torque * ddyaw / cfg.capture_angle,
+                                          -cfg.key_torque, cfg.key_torque))
+                    key_t += cfg.key_damp * float(w_all[j] - w_all[i])
+                    self.data.xfrc_applied[self.body_ids[i], 5] += key_t
+                    self.data.xfrc_applied[self.body_ids[j], 5] -= key_t
 
-        # 3. integrate (contacts are real: floor, other shards, other clusters)
+        # 3. integrate (contacts are real: floor, other modules, other clusters)
         for _ in range(cfg.frame_skip):
             mujoco.mj_step(self.model, self.data)
+        # an EPM face has a finite hold force: break welds that carry more than it
+        # can hold (a rigid MuJoCo weld on its own would never fail)
+        self._enforce_weld_limits()
 
         # 4. latch any pair that reached its register
         new_pairs = self._update_docks()
@@ -324,6 +358,7 @@ class MicroAssemblyEnv:
             "formed": self.formed(),
             "welds": len(self.welded),
             "lifted": int(np.sum(self.z > 0.5 * cfg.module_height)),
+            "broken": self.broken_links,
         }
         self._obs_cache = None
         return self.obs(), r.astype(np.float32), done, info
@@ -373,11 +408,49 @@ class MicroAssemblyEnv:
         self.data.eq_active[eq] = 1
         self.welded.add(key)
 
+    def _unweld_pair(self, i: int, j: int) -> None:
+        key = (min(i, j), max(i, j))
+        eq = self.pair_eq.pop(key, None)
+        if eq is None:
+            return
+        self.data.eq_active[eq] = 0
+        self.welded.discard(key)
+
     def _unweld(self, m: int) -> None:
         for key in [k for k in self.welded if m in k]:
             self.data.eq_active[self.pair_eq[key]] = 0
             self.welded.discard(key)
             self.pair_eq.pop(key, None)        # free the slot for a later latch
+
+    def _enforce_weld_limits(self) -> None:
+        """Break any weld whose constraint load exceeds the EPM face rating."""
+        cfg = self.cfg
+        if cfg.latch_hold <= 0.0 or self.data.nefc <= 0:
+            return
+        eq_to_pair = {eq: pair for pair, eq in self.pair_eq.items()}
+        rows: dict[int, dict] = {}
+        for r in range(int(self.data.nefc)):
+            if int(self.data.efc_type[r]) != int(mujoco.mjtConstraint.mjCNSTR_EQUALITY):
+                continue
+            eq = int(self.data.efc_id[r])
+            if eq not in eq_to_pair:
+                continue
+            rlist = rows.setdefault(eq, {"r": []})["r"]
+            rlist.append(r)
+        broken: list[tuple[int, int]] = []
+        for eq, rec in rows.items():
+            f = np.array([self.data.efc_force[r] for r in rec["r"]], dtype=float)
+            if f.size < 3:
+                continue
+            f_mag = float(np.linalg.norm(f[:3]))
+            t_mag = float(np.linalg.norm(f[3:6])) if f.size >= 6 else 0.0
+            if f_mag > cfg.latch_hold or t_mag > cfg.latch_torque:
+                broken.append(eq_to_pair[eq])
+        for i, j in broken:
+            self._unweld_pair(i, j)
+            self.broken_links += 1
+        if broken:
+            self._rebuild_clusters()
 
     def _rebuild_clusters(self) -> None:
         parent = list(range(self.n))
@@ -525,14 +598,18 @@ class MicroAssemblyEnv:
         vel = self.velocities()
         dyaw = wrap_angle(pose[:, 2] - self.targets[:, 2])
         t_left = 1.0 - self.steps / cfg.max_steps
+        # sensor noise: the lab baseline is external tracking at ~0.15 mm and
+        # 0.2 deg.  A policy trained here must not assume a noiseless state.
+        pos_noise = self.rng.standard_normal((self.n, 3)) * (cfg.obs_noise_mm * 1e-3 / cfg.pitch)
+        yaw_obs = dyaw + self.rng.standard_normal(self.n) * cfg.obs_noise_yaw
 
         base = np.stack(
             [
-                (pose[:, 0] - self.targets[:, 0]) / cfg.pitch,
-                (pose[:, 1] - self.targets[:, 1]) / cfg.pitch,
-                (p3[:, 2] - self.targets[:, 2]) / cfg.pitch,
-                np.cos(dyaw),
-                np.sin(dyaw),
+                (pose[:, 0] - self.targets[:, 0]) / cfg.pitch + pos_noise[:, 0],
+                (pose[:, 1] - self.targets[:, 1]) / cfg.pitch + pos_noise[:, 1],
+                (p3[:, 2] - self.targets[:, 2]) / cfg.pitch + pos_noise[:, 2],
+                np.cos(yaw_obs),
+                np.sin(yaw_obs),
                 vel[:, 0] / cfg.v_max,
                 vel[:, 1] / cfg.v_max,
                 vel[:, 2] / max(cfg.v_max_z, 1e-6),
@@ -557,7 +634,9 @@ class MicroAssemblyEnv:
             dist[np.arange(n), np.arange(n)] = np.inf
             idx = np.argpartition(dist, k_use - 1, axis=1)[:, :k_use]
             rel = p3[None, idx, :] - p3[:, None, :]          # neighbour minus self
+            rel = rel + self.rng.standard_normal(rel.shape) * (cfg.obs_noise_mm * 1e-3 / cfg.pitch)
             rel_yaw = wrap_angle(pose[None, idx, 2] - pose[:, None, 2])
+            rel_yaw = rel_yaw + self.rng.standard_normal(rel_yaw.shape) * cfg.obs_noise_yaw
             feats[:, :k_use, 0] = rel[..., 0] / cfg.pitch
             feats[:, :k_use, 1] = rel[..., 1] / cfg.pitch
             feats[:, :k_use, 2] = rel[..., 2] / cfg.pitch
