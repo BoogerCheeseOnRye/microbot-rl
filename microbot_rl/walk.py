@@ -84,6 +84,7 @@ class WalkEnv(MicroAssemblyEnv):
         self.episode_return = 0.0
         self.thrust_state = np.zeros(self.n)
         self.broken_links = 0
+        self.last_action = np.zeros((self.n, self.act_dim))
         self.release_energy = 0.0
         self._obs_cache = None
         return self.obs()
@@ -92,6 +93,7 @@ class WalkEnv(MicroAssemblyEnv):
     def step(self, action: np.ndarray):
         cfg = self.cfg
         a = np.clip(np.asarray(action, dtype=np.float64).reshape(self.n, self.act_dim), -1.0, 1.0)
+        self.last_action = a.copy()
 
         # 1. latch release: at most ``max_free`` shards detached, never the last
         #    ones holding the line together
@@ -250,6 +252,7 @@ class WalkEnv(MicroAssemblyEnv):
                 errs = np.linalg.norm(options - d[None, :], axis=1)
                 k = int(np.argmin(errs))
                 if errs[k] < limit:
+                    uy = np.array([-pitch * s, pitch * c, 0.0])
                     out.append((i, j, options[k].copy(), float(errs[k])))
         return out
 
