@@ -32,16 +32,18 @@ TEXT = "#8f9db3"
 
 
 # The microbot: a single central ball (the connector, diameter = the module
-# pitch, 12.6 mm) and two arms on opposite sides of the ball, at 90 degrees to
-# the +/-X docking faces.  Each arm is a rounded bulb seated in the ball, a
-# tapered octagonal prism 50% longer than the film shard's, and a rounded nose.
-# Every constant is a fraction of the ball diameter (``size``), and the 3D view
-# in web/stage.js uses the same numbers.
-BALL_R = 0.500          # ball radius = half the lattice pitch (6.3 mm)
-BULB_R = 0.357          # rounded arm base seated in the ball socket (4.5 mm)
-BULB_OFF = 0.512        # ...its centre (6.45 mm from the ball centre)
-ROOT_OFF = 0.643        # prism root, at the face of the bulb (8.1 mm)
-TIP_OFF = 1.732         # arm tip / nose centre (21.83 mm = 1.5x the old arm)
+# pitch, 25 mm on the build baseline) and two film-art arms on opposite sides of
+# the ball, at 90 degrees to the +/-X docking faces.  Each arm is a rounded bulb
+# seated in the ball, a tapered octagonal prism and a rounded nose.  Every
+# constant is a fraction of the ball diameter (``size``), and the 3D view in
+# web/stage.js uses the same numbers.  The arms are visual only: the collision
+# body is the ball, and the hardware design requires fold-flat arms that fit
+# inside the ball envelope when stowed.
+BALL_R = 0.500          # ball radius = half the lattice pitch (12.5 mm at 25 mm)
+BULB_R = 0.357          # rounded arm base seated in the ball socket
+BULB_OFF = 0.512        # ...its centre from the ball centre
+ROOT_OFF = 0.643        # prism root, at the face of the bulb
+TIP_OFF = 1.732         # film-art arm tip / nose centre (folded in hardware)
 R0 = 0.381              # prism half-width at the root, corner (4.8 mm)
 R1 = 0.148              # ...and at the tip (1.86 mm)
 SEAM_R = 0.355          # latch seam ring radius (4.47 mm)
