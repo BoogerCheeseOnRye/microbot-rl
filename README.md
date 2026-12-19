@@ -127,24 +127,33 @@ resume it with `.venv/bin/python -m microbot_rl.train --shape block6 --iters 500
 - A latched pair is a weld equality activated on latch at the measured relative
   pose. Nothing teleports: magnets and contacts bring the balls together and the
   weld freezes what the physics reached.
-- Passive 3D magnets: up to 0.020 N pulling a free ball towards the docked
-  register of a lattice neighbour once it is within 8 mm of it; the field closes
-  the last millimetres and self-aligns a ball onto the one above or below it.
-- Docking: six directions, 1.5 mm latch window in-plane, 2 mm in height, 7 degrees
-  yaw; a free ball must also be seated within 1.2 mm of its own layer height so a
-  ball still descending past a side neighbour cannot weld to it in mid-air.
+- Passive 3D magnets: up to 0.010 N, mutual (equal and opposite on both balls),
+  pulling a pair towards its docked register once they are within 8 mm of it; the
+  pull turns into a spring inside 2 mm of the register and eddy-current drag
+  (0.020 N s/m) brakes their relative motion, so the balls settle onto the
+  register instead of bouncing around it. A pair inside one welded cluster is
+  skipped (the weld already fixes it).
+- Docking: six directions; two free balls latch inside 0.2 mm in-plane, 0.6 mm in
+  height and 0.23 degrees yaw, and a free ball must also be seated within 0.6 mm
+  of its own layer height so a ball still descending past a side neighbour cannot
+  weld to it in mid-air. A link that closes a loop of already-welded balls (both
+  balls in one cluster) latches by contact: the weld freezes the measured pose,
+  and the loop of earlier welds can hold the balls up to 1.0 mm apart along the
+  link, 1.5 mm sideways, 0.6 mm in height and 1.7 degrees yaw.
 - The latch only freezes the pose the physics reached. The scripted assembler
   keeps a module on station with its own thrusters until the magnets close the
   latch; there is no position snap anywhere in the plant.
 - Mass: 1.5 g per 12.6 mm ball at density 1400 kg/m^3 (arms are visual).
 
-Verified locally on the current plant (scripted probes, seed 7, no snap anywhere):
-block6 docks 7/7 with 0.8 mm RMS and `formed` true; stack4 (2x2, two layers) docks
-4/4 with 1.4 mm RMS and `formed` true; pyramid6 docks 4/4 with 1.1 mm RMS and
-`formed` true; cube8 (2x2x2) docks 12/12 with 1.3 mm RMS and `formed` true; the walk
-gait moves the line's centroid from 60 mm to 19.9 mm from the goal (`formed` true)
-with 2 of 3 welds re-latched. In the exported scenes the fastest module moves
-1.4-2.3 mm per 120 Hz frame (0.17-0.27 m/s), so nothing jumps or teleports.
+Verified locally on the current plant (scripted assembler, no snap anywhere):
+block6, stack4 (2x2, two layers), pyramid6, cube8 (2x2x2) and tee5 each form on
+all 250 seeds tested (seeds 0-249, 1250/1250 runs), with 0.08-0.54 mm RMS and
+257-591 steps of the 1200-step budget; pair, line4, stair6, wall7 and tower6 also
+form on 20/20 seeds each. The app's seed 7 rollouts: block6 docks 7/7 with 0.1 mm
+RMS and stack4 4/4 with 0.5 mm RMS (`formed` true); the walk gait moves the line's
+centroid from 60 mm to 19.8 mm from the goal (`formed` true) with 2 of 3 welds
+re-latched. In the exported scenes the fastest module moves 1.4-2.0 mm per 120 Hz
+frame (0.17-0.24 m/s), so nothing jumps or teleports.
 
 ## Status, honestly
 
