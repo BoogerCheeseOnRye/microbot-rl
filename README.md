@@ -40,27 +40,22 @@ that arm stows: it retracts into the ball, so dense 2D walls and blocks pack bal
 ball with no arm passing through a neighbour. Blocks keep only their outward arms,
 chains and towers keep theirs out.
 
-Each docked group gets one face, like the printed heads: the lead bot of the group
-wears a round yellow happy or red angry face disc on top of its ball. Single bots
-stay plain black.
-
 ## Swarm scale and any shape
 
 - **Any lattice**: `Lattice` accepts ASCII rows (one layer) or a list of layers
   directly, or `register_shape(name, layers)` to add a named one. Presets include
   `block6`, `tee5`, `stair6`, `wall7`, `stack4`, `pyramid6`, `tower6`, `cube8`.
 - **Linear model cost**: welds are allocated per lattice link (O(n)), not per body
-  pair, and are bound to module pairs at reset. Contacts stay on for every pair;
-  a welded pair's balls touch at zero penetration so contact and weld agree. There
-  is no per-cluster contact mask and no group cap.
+  pair, and are bound to module pairs at reset. Contacts stay on for every pair.
+  There is no per-cluster contact mask and no group cap.
 - **Fixed observation for any n**: 53 floats per module: 11 own terms (slot error,
   heading, velocity, yaw rate, time left, dock fraction) plus the 7 nearest other
   modules (relative position, relative heading, latched flag). No all-pairs term, so
   a policy sees the same shape for 4 or 4000 modules.
 - **Viewer for massive swarms**: `web/stage.js` draws every part with six
-  `InstancedMesh`es (ball, bulb, prism, nose, seam, shadow) plus a small pool of
-  face discs. Draw calls stay constant and frame cost grows linearly with n; one
-  code path covers 4 modules or thousands.
+  `InstancedMesh`es (ball, bulb, prism, nose, seam, shadow). Draw calls stay
+  constant and frame cost grows linearly with n; one code path covers 4 modules
+  or thousands.
 
 ## Brain-computer interface / swarm intent
 
@@ -115,10 +110,12 @@ at the matching CDN build) and deploys it. To preview that build locally:
 
 The first command writes `docs/`; the second serves it.
 
-The Assemble button uses `runs/v2/block6b/best.pt` if it exists **and** loads on the
-current plant; otherwise (missing torch, missing file, or a checkpoint trained on
-the old 30 mm shard plant) it falls back to the scripted assembler and says so in
-the app.
+The Assemble button uses `runs/v3/block6/best.pt` only if it exists, loads on the
+current plant, **and** forms the shape on two probe seeds; otherwise it falls back
+to the scripted assembler and says so in the app. The current retrain checkpoint is
+kept locally at `checkpoints/block6_ball_v3.pt` (iter 2500, 300 kB, not committed);
+resume it with `.venv/bin/python -m microbot_rl.train --shape block6 --iters 5000
+--resume checkpoints/block6_ball_v3.pt`.
 
 ## What is simulated
 
@@ -127,29 +124,38 @@ the app.
   it, about 0.49 holds its weight, 1 climbs. Lift is cut 60 mm above a slot.
 - Real contacts: sphere bodies (the ball), 240 Hz physics with a 120 Hz control
   tick, floor friction 0.20 and ball-on-ball 0.05 so a graze slides out.
-- A latched pair is a weld equality activated on latch, from the measured relative
-  pose, so a lattice-exact dock stays lattice-exact under gravity.
-- Passive magnets: 0.010 N on approach inside 6 mm beyond contact between
-  lattice-adjacent pairs at the same height.
-- Docking: six directions, 5.5 mm capture radius, 4 mm height, 20 degrees yaw.
+- A latched pair is a weld equality activated on latch at the measured relative
+  pose. Nothing teleports: magnets and contacts bring the balls together and the
+  weld freezes what the physics reached.
+- Passive 3D magnets: up to 0.020 N pulling a free ball towards the docked
+  register of a lattice neighbour once it is within 8 mm of it; the field closes
+  the last millimetres and self-aligns a ball onto the one above or below it.
+- Docking: six directions, 1.5 mm latch window in-plane, 2 mm in height, 7 degrees
+  yaw; a free ball must also be seated within 1.2 mm of its own layer height so a
+  ball still descending past a side neighbour cannot weld to it in mid-air.
+- The latch only freezes the pose the physics reached. The scripted assembler
+  keeps a module on station with its own thrusters until the magnets close the
+  latch; there is no position snap anywhere in the plant.
 - Mass: 1.5 g per 12.6 mm ball at density 1400 kg/m^3 (arms are visual).
 
-Verified locally on the current plant (scripted probes, not a learned policy):
-block6 docks 7/7 with 1.8 mm RMS and `formed` true; stack4 (2x2, two layers) docks
-4/4 with 1.8 mm RMS and `formed` true; pyramid6 docks 4/4 with 1.8 mm RMS; the walk
+Verified locally on the current plant (scripted probes, seed 7, no snap anywhere):
+block6 docks 7/7 with 0.8 mm RMS and `formed` true; stack4 (2x2, two layers) docks
+4/4 with 1.4 mm RMS and `formed` true; pyramid6 docks 4/4 with 1.1 mm RMS and
+`formed` true; cube8 (2x2x2) docks 12/12 with 1.3 mm RMS and `formed` true; the walk
 gait moves the line's centroid from 60 mm to 19.9 mm from the goal (`formed` true)
-with 2 of 3 welds re-latched; the 12.6 mm ball schema builds and steps for 32-module
-custom shapes; dynamic weld binding works in MuJoCo 4.2.
+with 2 of 3 welds re-latched. In the exported scenes the fastest module moves
+1.4-2.3 mm per 120 Hz frame (0.17-0.27 m/s), so nothing jumps or teleports.
 
 ## Status, honestly
 
-The plant, the art, the arbitrary-lattice and intent layers are in place; the
-learned policy is not retrained yet. The old v2/block6b checkpoint was trained on
-the 30 mm shard plant and does not load against the new 12.6 mm ball plant (different
-geometry, new 53-float local observation), so the app falls back to the scripted
-assembler for Assemble. The scripted stack and assemble demos now complete their
-structures; the scripted walk reaches the goal threshold but re-latches 2 of 3
-welds. Retraining PPO on the new plant is the open work.
+The plant, the art, the arbitrary-lattice and intent layers are in place. The first
+PPO retrain on the 12.6 mm ball plant ran 2500 iterations (640k env steps); the best
+checkpoint (iter 2016) docks 0.57-0.86 of the block6 links at 11-18 mm RMS on four
+seeds, so it has learned to approach, align and latch some pairs but does not form
+the block yet. The app therefore keeps the scripted assembler for Assemble and has a
+quality gate that will switch to the learned policy once it forms the shape. The
+scripted stack and assemble demos complete their structures; the scripted walk
+reaches the goal threshold but re-latches 2 of 3 welds.
 
 ## Layout
 
