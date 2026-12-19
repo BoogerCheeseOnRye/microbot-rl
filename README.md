@@ -48,8 +48,9 @@ Step 4 builds runs/index.html; step 5 serves it, gzipped.
 
 The app is one page: task buttons (walk, stack, assemble) play the recorded rollout
 live in the browser with a dock counter, a timeline and orbit controls. Nothing is
-pre-rendered as video; the page is about 170 kB gzipped. three.js is not vendored:
-the build fetches three 0.160 once through microbot_rl.deps and verifies its sha256.
+pre-rendered as video; the first load is about 150 kB compressed, three.js included.
+three.js is not vendored: the build fetches three 0.160 once through
+microbot_rl.deps and verifies its sha256.
 
 The same page is published on GitHub Pages by `.github/workflows/pages.yml`: on
 every push to `main` it installs the package, records the three rollouts, copies
