@@ -31,14 +31,18 @@ SITE = "#2b3547"
 TEXT = "#8f9db3"
 
 
-# The microbot: a central ball with a tapered octagonal prism on two opposite
-# sides (proportions match the mesh in web/stage.js, all as fractions of the
-# 30 mm module so the plan view and the 3D view agree).
+# The microbot: a central ball, then on each side a rounded bulb seated in the
+# ball carrying a tapered octagonal prism with a rounded nose (proportions match
+# the mesh in web/stage.js, all as fractions of the 30 mm module so the plan
+# view and the 3D view agree).
 BALL_R = 0.210          # ball radius (the widest part of the bot)
-PRISM_W0 = 0.185        # octagon half-width where the prism meets the ball
-PRISM_W1 = 0.110        # ...and at the tip
-PRISM_S0 = float(np.sqrt(BALL_R**2 - PRISM_W0**2))   # root, on the ball's surface
-PRISM_S1 = 0.485        # prism tip
+BULB_R = 0.150          # rounded arm base seated in the ball socket
+BULB_X = 0.215          # ...its centre
+PRISM_S0 = 0.270        # prism root, at the face of the bulb
+PRISM_S1 = 0.455        # prism tip, where the rounded nose starts
+PRISM_W0 = 0.160        # prism half-width at the root (corner)
+PRISM_W1 = 0.062        # ...and at the tip (corner)
+NOSE_R = 0.062          # rounded nose radius
 
 
 def _circle(radius: float, n: int = 28) -> np.ndarray:
@@ -104,11 +108,13 @@ def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
         high = float(env.z[i]) > 0.5 * env.cfg.pitch
         centre = pose[i, :2]
         edge = GRIP if gripping else (EDGE_HI if high else EDGE)
-        # a tapered octagonal prism on each of the two opposite sides
+        # on each side: octagonal taper, rounded nose, then the bulb it sits on
+        a = pose[i, 2]
+        c, s = np.cos(a), np.sin(a)
         for side in (-1.0, 1.0):
             ax.add_patch(
                 Polygon(
-                    _prism_quad(centre, pose[i, 2], side, size),
+                    _prism_quad(centre, a, side, size),
                     closed=True,
                     facecolor=MODULE_HI if high else MODULE,
                     edgecolor=edge,
@@ -117,7 +123,19 @@ def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
                     zorder=2,
                 )
             )
-        # the ball in the middle, drawn over the prism roots
+            for dist, rad in ((BULB_X, BULB_R), (PRISM_S1, NOSE_R)):
+                ax.add_patch(
+                    Circle(
+                        (centre[0] + side * dist * size * c, centre[1] + side * dist * size * s),
+                        rad * size,
+                        facecolor=MODULE_HI if high else MODULE,
+                        edgecolor=edge,
+                        lw=1.0,
+                        alpha=0.85 if high else 1.0,
+                        zorder=2.2,
+                    )
+                )
+        # the ball in the middle, drawn over the arm roots
         ax.add_patch(
             Circle(
                 centre,
@@ -129,13 +147,11 @@ def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
                 zorder=3,
             )
         )
-        # seam where each prism meets the ball
+        # latch seam: a short tick on the bulb where the taper starts
         for side in (-1.0, 1.0):
-            a = pose[i, 2]
-            c, s = np.cos(a), np.sin(a)
-            sx, sy = side * PRISM_S0 * size, 0.0
-            px, py = centre[0] + sx * c - sy * s, centre[1] + sx * s + sy * c
-            w = PRISM_W0 * size
+            px = centre[0] + side * (PRISM_S0 - 0.028) * size * c
+            py = centre[1] + side * (PRISM_S0 - 0.028) * size * s
+            w = 0.149 * size
             ax.plot(
                 [px + w * -s, px + w * s],
                 [py + w * c, py - w * c],
