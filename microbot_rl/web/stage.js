@@ -122,7 +122,8 @@ export async function createStage({ canvas, wrap }) {
           return g;
         })(),
       },
-      BALL_R, BULB_OFF, ROOT_OFF, TIP_OFF, SEAM_OFF,
+      BALL_R, BULB_R, ROOT_OFF, TIP_OFF, SEAM_OFF,
+      R0, R1, SEAM_R, SEAM_T: size * 0.0095,
     };
 
     // Instance colours multiply a white base colour, so the docked tint can
@@ -164,7 +165,7 @@ export async function createStage({ canvas, wrap }) {
   let dirty = true;
 
   const api = {
-    playing: () => playing,
+    playing: () => (data ? true : false),
     duration: () => (data ? data.frames.length / fps : 0),
     fps: () => fps,
     index: () => index,
@@ -179,6 +180,49 @@ export async function createStage({ canvas, wrap }) {
     a[o + 4] = 0; a[o + 5] = sy; a[o + 6] = 0; a[o + 7] = 0;
     a[o + 8] = s * sz; a[o + 9] = 0; a[o + 10] = c * sz; a[o + 11] = 0;
     a[o + 12] = tx; a[o + 13] = ty; a[o + 14] = tz; a[o + 15] = 1;
+  }
+
+  // Exact arm-vs-ball test in sim coordinates for the drawn arm shape at a
+  // given slide and retraction factor kk (the mesh scales by kk as it stows).
+  // The arm is a bulb sphere, a cone frustum (the octagonal taper), a nose
+  // sphere and the seam torus.  True means the part comes within one ball
+  // radius of another module's ball centre.
+  function armHitsBall(px, py, yaw, pz, qx, qy, qz, side, slide, kk) {
+    if (kk <= 0) return false;
+    const dx = qx - px, dy = qy - py, dz = qz - pz;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const lx = c * dx + s * dy;       // local X (docking axis)
+    const ly = -s * dx + c * dy;      // local Y (arm axis)
+    const t = side * ly;
+    const rho = Math.hypot(lx, dz);   // 3D distance from the arm axis
+    const R = geos.BALL_R;
+    let d = geos.BULB_OFF + slide;
+    if (Math.hypot(t - d, rho) < R + kk * geos.BULB_R) return true;
+    d = geos.TIP_OFF + slide;
+    if (Math.hypot(t - d, rho) < R + kk * geos.R1) return true;
+    d = geos.SEAM_OFF + slide;
+    if (Math.hypot(rho - kk * geos.SEAM_R, t - d) < R + kk * geos.SEAM_T) return true;
+    // Frustum: slice at u in [0,1] has axial position a+L*u and radius r0+dr*u.
+    // f(u) = axial^2 + max(0, radial gap)^2 is convex; solve its two regions.
+    const a = slide + kk * geos.ROOT_OFF;
+    const L = kk * (geos.TIP_OFF - geos.ROOT_OFF);
+    const r0 = kk * geos.R0, dr = kk * (geos.R1 - geos.R0);
+    const uc = dr !== 0 ? (rho - r0) / dr : (rho <= r0 ? 1 : 0);
+    let best = Infinity;
+    if (uc > 0) {                      // radial gap is zero for u <= uc
+      const hi = Math.min(1, uc);
+      const u = Math.max(0, Math.min(hi, (t - a) / L));
+      const ax = t - (a + L * u);
+      best = ax * ax;
+    }
+    if (uc < 1) {                      // radial gap is positive for u >= uc
+      const lo = Math.max(0, uc);
+      const u = Math.max(lo, Math.min(1, (L * (t - a) + dr * (rho - r0)) / (L * L + dr * dr)));
+      const rad = rho - (r0 + dr * u);
+      const ax = t - (a + L * u);
+      best = Math.min(best, ax * ax + rad * rad);
+    }
+    return best < R * R;
   }
 
   const COL = {
@@ -241,44 +285,35 @@ export async function createStage({ canvas, wrap }) {
       inst._filled = n;
     }
 
-    // collision-aware arm stow for small swarms: an arm folds away if any
-    // other ball lies in its swept volume, not only when latched along the axis
-    if (n <= 128) {
-      const cell = size * 2.4;
-      const buckets = new Map();
+    // Exact arm collision against the actual ball positions.  Cell size is
+    // bigger than the longest arm reach plus a ball radius (2.62 * size), so
+    // checking the 3x3 neighbourhood finds every possible overlap for n <= 128.
+    const cell = size * 3.0;
+    const buckets = n <= 128 ? new Map() : null;
+    if (buckets) {
       for (let m = 0; m < n; m++) {
         const key = `${Math.floor(f.m[m][0] / cell)},${Math.floor(f.m[m][1] / cell)}`;
         const list = buckets.get(key);
         if (list) list.push(m); else buckets.set(key, [m]);
       }
-      for (let m = 0; m < n; m++) {
-        const pm = f.m[m], zm = f.z ? f.z[m] : 0;
-        const c = Math.cos(pm[2]), s = Math.sin(pm[2]);
-        const kx = Math.floor(pm[0] / cell), ky = Math.floor(pm[1] / cell);
-        for (let side = 0; side < 2; side++) {
-          if (stowT[2 * m + side]) continue;
-          const sg = side === 0 ? 1 : -1;
-          const ux = -s * sg, uy = c * sg;   // arm axis in sim xy
-          outer: for (let bx = kx - 1; bx <= kx + 1; bx++) {
-            for (let by = ky - 1; by <= ky + 1; by++) {
-              const list = buckets.get(`${bx},${by}`);
-              if (!list) continue;
-              for (const j of list) {
-                if (j === m) continue;
-                const pj = f.m[j], zj = f.z ? f.z[j] : 0;
-                if (Math.abs(zj - zm) > 0.8 * size) continue;
-                const dx = pj[0] - pm[0], dy = pj[1] - pm[1];
-                const t = dx * ux + dy * uy;
-                if (t > 0.35 * size && t < 2.05 * size) {
-                  const perp = Math.abs(-dx * uy + dy * ux);
-                  if (perp < 0.68 * size) { stowT[2 * m + side] = 1; break outer; }
-                }
-              }
-            }
+    }
+    const armHits = (m, side, slide, kk) => {
+      const pm = f.m[m], zm = f.z ? f.z[m] : 0;
+      const kx = Math.floor(pm[0] / cell), ky = Math.floor(pm[1] / cell);
+      for (let bx = kx - 1; bx <= kx + 1; bx++) {
+        for (let by = ky - 1; by <= ky + 1; by++) {
+          const list = buckets.get(`${bx},${by}`);
+          if (!list) continue;
+          for (const j of list) {
+            if (j === m) continue;
+            const pj = f.m[j], zj = f.z ? f.z[j] : 0;
+            if (Math.abs(zj - zm) > 0.9 * size) continue;
+            if (armHitsBall(pm[0], pm[1], pm[2], zm, pj[0], pj[1], zj, side, slide, kk)) return true;
           }
         }
       }
-    }
+      return false;
+    };
 
     const maxExt = size * 0.238;      // visual arm slide
 
@@ -344,21 +379,30 @@ export async function createStage({ canvas, wrap }) {
       if (!state) continue;
 
       // articulation: a moving free bot slides its arms out; a docked one pulls
-      // them in, and a docked arm at a neighbour's axis stows away completely
+      // them in.  An arm stows at once while airborne, or when its actual 3D
+      // geometry would touch another ball (grounded or not).
       const vx = (p[0] - prev.m[m][0]) * fps;
       const vy = (p[1] - prev.m[m][1]) * fps;
       const vz = (z0 - (prev.z ? prev.z[m] : 0)) * fps;
       const motion = Math.hypot(vx, vy) + Math.abs(vz);
       const wantExt = on ? 0.06 : (z0 > 0.004 ? 0.0 : Math.min(1, 0.62 + motion * 4));
       state.ext += (wantExt - state.ext) * 0.22;
+      const nominalSlide = state.ext * maxExt;
 
       for (let a = 0; a < 2; a++) {
         const side = a === 0 ? 1 : -1;          // sim local y sign
         const idx = 2 * m + a;
-        const wantStow = (z0 > 0.004) ? 1 : stowT[idx];
+        let wantStow = (z0 > 0.004) ? 1 : stowT[idx];
+        if (buckets && !wantStow && armHits(m, side, nominalSlide, 1)) wantStow = 1;
         state.stow[a] += (wantStow - state.stow[a]) * 0.3;
-        const kk = Math.max(0, 1 - state.stow[a]);
-        const slide = state.ext * maxExt * (1 - state.stow[a]);
+        if (z0 > 0.004) state.stow[a] = 1;
+        let kk = Math.max(0, 1 - state.stow[a]);
+        let slide = state.ext * maxExt * kk;
+        if (buckets && kk > 0 && armHits(m, side, slide, kk)) {
+          state.stow[a] = 1;
+          kk = 0;
+          slide = 0;
+        }
         // arm axis in three.js local space is -side along Z
         const dirx = -side * sy, dirz = -side * cy;
 
