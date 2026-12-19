@@ -14,9 +14,9 @@
  * old shard arm, and a rounded nose.  The mesh proportions match render.py.
  *
  * Swarm scale: every part is drawn with six InstancedMeshes (ball, bulb,
- * prism, nose, seam, shadow) plus a small pool of face discs, so the draw call
- * count is constant and the frame cost grows linearly with the number of
- * modules -- one code path for 4 modules or 4000.
+ * prism, nose, seam, shadow), so the draw call count is constant and the frame
+ * cost grows linearly with the number of modules -- one code path for 4 modules
+ * or 4000.
  */
 
 let THREE = null;
@@ -61,111 +61,6 @@ export async function createStage({ canvas, wrap }) {
   let mats = null;
   let geoSize = 0;
 
-  // The lead bot of a docked group wears a face disc on the ball, like the
-  // printed heads: a yellow happy face or a red angry one.  Drawn on a canvas
-  // so the page stays image-free.
-  function faceTexture(kind) {
-    const c = document.createElement('canvas');
-    c.width = c.height = 256;
-    const g = c.getContext('2d');
-    const angry = kind === 'angry';
-    g.fillStyle = '#0a0b0e';
-    g.fillRect(0, 0, 256, 256);
-    g.beginPath();
-    g.arc(128, 128, 112, 0, Math.PI * 2);
-    g.fillStyle = angry ? '#e23a22' : '#f4d21e';
-    g.fill();
-
-    // eyes
-    const ex = [98, 160];
-    const ey = angry ? 104 : 98;
-    for (let k = 0; k < 2; k++) {
-      g.beginPath();
-      g.arc(ex[k], ey, angry ? 23 : 26, 0, Math.PI * 2);
-      g.fillStyle = '#ffffff';
-      g.fill();
-      g.lineWidth = 9;
-      g.strokeStyle = '#0a0b0e';
-      g.stroke();
-      g.beginPath();
-      g.arc(ex[k] + (angry ? (k ? -5 : 5) : (k ? -4 : 4)), ey + 2, 8, 0, Math.PI * 2);
-      g.fillStyle = '#0a0b0e';
-      g.fill();
-    }
-    if (angry) {
-      // brows cut down towards the nose
-      g.strokeStyle = '#0a0b0e';
-      g.lineWidth = 11;
-      g.lineCap = 'round';
-      g.beginPath();
-      g.moveTo(70, 76); g.lineTo(118, 95);
-      g.moveTo(186, 76); g.lineTo(138, 95);
-      g.stroke();
-    }
-
-    // open grin: black inside, white teeth
-    const mouth = () => {
-      g.beginPath();
-      if (angry) {
-        g.moveTo(64, 146);
-        g.quadraticCurveTo(128, 132, 192, 146);
-        g.quadraticCurveTo(186, 204, 128, 206);
-        g.quadraticCurveTo(70, 204, 64, 146);
-      } else {
-        g.moveTo(64, 138);
-        g.quadraticCurveTo(128, 152, 192, 138);
-        g.quadraticCurveTo(180, 212, 128, 212);
-        g.quadraticCurveTo(76, 212, 64, 138);
-      }
-      g.closePath();
-    };
-    mouth();
-    g.fillStyle = '#0a0b0e';
-    g.fill();
-    g.save();
-    mouth();
-    g.clip();
-    g.fillStyle = '#ffffff';
-    if (angry) {
-      // sharp fangs from top and bottom
-      for (const [x, y, w, h] of [[80, 142, 24, 28], [110, 138, 24, 26], [142, 138, 24, 26], [170, 142, 24, 28]]) {
-        g.beginPath(); g.moveTo(x, y); g.lineTo(x + w, y); g.lineTo(x + w / 2, y + h); g.closePath(); g.fill();
-      }
-      for (const [x, y, w, h] of [[72, 208, 26, -26], [104, 210, 26, -26], [138, 210, 26, -26], [168, 208, 26, -26]]) {
-        g.beginPath(); g.moveTo(x, y); g.lineTo(x + w, y); g.lineTo(x + w / 2, y + h); g.closePath(); g.fill();
-      }
-    } else {
-      // two rows of round white teeth
-      for (let k = 0; k < 5; k++) {
-        g.beginPath(); g.ellipse(80 + k * 21, 154, 9, 13, 0, 0, Math.PI * 2); g.fill();
-      }
-      for (let k = 0; k < 4; k++) {
-        g.beginPath(); g.ellipse(91 + k * 21, 184, 8, 12, 0, 0, Math.PI * 2); g.fill();
-      }
-    }
-    g.restore();
-
-    const tex = new THREE.CanvasTexture(c);
-    if ('colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
-  // A flat disc mapped onto a ball of radius ballR, so the face hugs the sphere.
-  // Sits 5% proud of the ball, like the glued-in face insert on the printed head.
-  function faceGeometry(ballR, rFace) {
-    const g = new THREE.CircleGeometry(rFace, 44);
-    g.rotateX(-Math.PI / 2);
-    const R = ballR * 1.05;
-    const pos = g.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i), z = pos.getZ(i);
-      pos.setY(i, Math.sqrt(Math.max(0, R * R - x * x - z * z)));
-    }
-    pos.needsUpdate = true;
-    g.computeVertexNormals();
-    return g;
-  }
-
   // All lengths are fractions of the ball diameter `size` (= lattice pitch,
   // 12.6 mm).  The arm axis is local +-Z here, which is sim local +-Y.
   function buildGeometry(size) {
@@ -198,7 +93,6 @@ export async function createStage({ canvas, wrap }) {
       prism,
       nose,
       seam,
-      face: faceGeometry(BALL_R, BALL_R * 0.68),
       slot: new THREE.SphereGeometry(BALL_R * 0.94, 10, 8),
       shadow: (() => {
         const g = new THREE.CircleGeometry(BALL_R * 1.45, 18);
@@ -233,8 +127,6 @@ export async function createStage({ canvas, wrap }) {
       seam: new THREE.MeshBasicMaterial({ color: 0xffffff }),
       slot: new THREE.MeshBasicMaterial({ color: 0x33465c, wireframe: true, transparent: true, opacity: 0.14 }),
       shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false }),
-      faceHappy: new THREE.MeshBasicMaterial({ map: faceTexture('happy'), toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-      faceAngry: new THREE.MeshBasicMaterial({ map: faceTexture('angry'), toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
       // cheap diffuse shading for swarms: software rasteriser spends most of its
       // time per shaded pixel, Lambert has no specular lobe to evaluate
       shellLod: new THREE.MeshLambertMaterial({ color: 0xffffff }),
@@ -253,7 +145,6 @@ export async function createStage({ canvas, wrap }) {
   let modules = [];        // per-module { ext, stow:[+, -] }
   let inst = null;         // the six InstancedMeshes
   let ghosts = [];
-  let faces = [];          // face disc pool
   let index = 0;
   let t = 0;
   let playing = false;
@@ -314,34 +205,6 @@ export async function createStage({ canvas, wrap }) {
       }
     }
 
-    // each docked group gets one face on its lead bot: the end of the chain with
-    // the highest index.  First group yellow happy, second group red angry.
-    const adj = new Map();
-    for (const [a, b] of f.w) {
-      if (!adj.has(a)) adj.set(a, []);
-      if (!adj.has(b)) adj.set(b, []);
-      adj.get(a).push(b);
-      adj.get(b).push(a);
-    }
-    const facesFor = new Map();
-    const seen = new Set();
-    let groupNo = 0;
-    for (const start of [...adj.keys()].sort((a, b) => a - b)) {
-      if (seen.has(start)) continue;
-      const comp = [];
-      const stack = [start];
-      while (stack.length) {
-        const x = stack.pop();
-        if (seen.has(x)) continue;
-        seen.add(x);
-        comp.push(x);
-        for (const y of adj.get(x)) stack.push(y);
-      }
-      const ends = comp.filter((x) => adj.get(x).length === 1);
-      facesFor.set(Math.max(...(ends.length ? ends : comp)), groupNo % 2);
-      groupNo++;
-    }
-
     const prev = data.frames[Math.max(0, k - 1)];
     const ballArr = inst.ball.instanceMatrix.array;
     const bulbArr = inst.bulb.instanceMatrix.array;
@@ -394,10 +257,6 @@ export async function createStage({ canvas, wrap }) {
         }
       }
 
-      const faceKind = facesFor.get(m);
-      if (faceKind !== undefined && inst._faceSlot !== undefined) {
-        // faces are placed after the loop into the pool
-      }
       const state = modules[m];
       if (!state) continue;
 
@@ -434,20 +293,6 @@ export async function createStage({ canvas, wrap }) {
       }
     }
 
-    // face discs: one per docked group, from a small pool
-    let used = 0;
-    for (const [m, kind] of facesFor) {
-      if (used >= faces.length) break;
-      const p = f.m[m];
-      const z0 = f.z ? f.z[m] : 0;
-      const mesh = faces[used++];
-      mesh.visible = true;
-      mesh.material = kind === 0 ? mats.faceHappy : mats.faceAngry;
-      mesh.position.set(p[0], z0 + height / 2, -p[1]);
-      mesh.rotation.y = p[2];
-    }
-    for (let j = used; j < faces.length; j++) faces[j].visible = false;
-
     for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam', 'shadow']) {
       inst[key].instanceMatrix.needsUpdate = true;
     }
@@ -466,11 +311,9 @@ export async function createStage({ canvas, wrap }) {
       inst = null;
     }
     for (const g of ghosts) scene.remove(g);
-    for (const f of faces) scene.remove(f);
     if (grid) { scene.remove(grid); grid = null; }
     modules = [];
     ghosts = [];
-    faces = [];
   }
 
   function setScene(next) {
@@ -519,15 +362,6 @@ export async function createStage({ canvas, wrap }) {
       _dock: new Array(n).fill(null),
     };
     modules = Array.from({ length: n }, () => ({ ext: 0.6, stow: [0, 0] }));
-
-    // face disc pool: enough for a handful of docked groups, reused per frame
-    const pool = Math.min(8, Math.max(2, n));
-    for (let j = 0; j < pool; j++) {
-      const fm = new THREE.Mesh(geos.face, mats.faceHappy);
-      fm.visible = false;
-      scene.add(fm);
-      faces.push(fm);
-    }
 
     // frame the action, not the whole grid
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
