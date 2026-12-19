@@ -182,19 +182,32 @@ export async function createStage({ canvas, wrap }) {
     a[o + 12] = tx; a[o + 13] = ty; a[o + 14] = tz; a[o + 15] = 1;
   }
 
+  // Arm part transform: module yaw * vertical flap about the module's local X
+  // axis, with the part geometry flipped for one side so its tip points along
+  // the arm.  `f`, `cp`, `sp` are precomputed for the arm.
+  function writeArmTRS(a, o, cy, sy, f, cp, sp, tx, ty, tz, k) {
+    a[o] = cy * f * k; a[o + 1] = 0; a[o + 2] = -sy * f * k; a[o + 3] = 0;
+    a[o + 4] = 0; a[o + 5] = cp * k; a[o + 6] = sp * k; a[o + 7] = 0;
+    a[o + 8] = sy * f * cp * k; a[o + 9] = -f * sp * k; a[o + 10] = cy * f * cp * k; a[o + 11] = 0;
+    a[o + 12] = tx; a[o + 13] = ty; a[o + 14] = tz; a[o + 15] = 1;
+  }
+
   // Exact arm-vs-ball test in sim coordinates for the drawn arm shape at a
-  // given slide and retraction factor kk (the mesh scales by kk as it stows).
-  // The arm is a bulb sphere, a cone frustum (the octagonal taper), a nose
-  // sphere and the seam torus.  True means the part comes within one ball
-  // radius of another module's ball centre.
-  function armHitsBall(px, py, yaw, pz, qx, qy, qz, side, slide, kk) {
+  // given slide, retraction factor kk (the mesh scales by kk as it stows) and
+  // vertical flap angle.  The arm is a bulb sphere, a cone frustum (the
+  // octagonal taper), a nose sphere and the seam torus.  True means the part
+  // comes within one ball radius of another module's ball centre.
+  function armHitsBall(px, py, yaw, pz, qx, qy, qz, side, slide, kk, flap) {
     if (kk <= 0) return false;
     const dx = qx - px, dy = qy - py, dz = qz - pz;
     const c = Math.cos(yaw), s = Math.sin(yaw);
     const lx = c * dx + s * dy;       // local X (docking axis)
-    const ly = -s * dx + c * dy;      // local Y (arm axis)
-    const t = side * ly;
-    const rho = Math.hypot(lx, dz);   // 3D distance from the arm axis
+    const ly = -s * dx + c * dy;      // local Y (arm base axis)
+    // The arm tilts up/down by `flap` in the local YZ plane; its unit axis is
+    // (0, side*cos(flap), sin(flap)) in sim-local coordinates.
+    const cf = Math.cos(flap), sf = Math.sin(flap);
+    const t = side * cf * ly + sf * dz;   // distance along the tilted axis
+    const rho = Math.sqrt(Math.max(0, lx * lx + ly * ly + dz * dz - t * t));
     const R = geos.BALL_R;
     let d = geos.BULB_OFF + slide;
     if (Math.hypot(t - d, rho) < R + kk * geos.BULB_R) return true;
@@ -304,7 +317,7 @@ export async function createStage({ canvas, wrap }) {
         if (list) list.push(m); else buckets.set(key, [m]);
       }
     }
-    const armHits = (m, side, slide, kk) => {
+    const armHits = (m, side, slide, kk, flap) => {
       const pm = f.m[m], zm = f.z ? f.z[m] : 0;
       const kx = Math.floor(pm[0] / cell), ky = Math.floor(pm[1] / cell);
       for (let bx = kx - 1; bx <= kx + 1; bx++) {
@@ -314,8 +327,7 @@ export async function createStage({ canvas, wrap }) {
           for (const j of list) {
             if (j === m) continue;
             const pj = f.m[j], zj = f.z ? f.z[j] : 0;
-            if (Math.abs(zj - zm) > 0.9 * size) continue;
-            if (armHitsBall(pm[0], pm[1], pm[2], zm, pj[0], pj[1], zj, side, slide, kk)) return true;
+            if (armHitsBall(pm[0], pm[1], pm[2], zm, pj[0], pj[1], zj, side, slide, kk, flap)) return true;
           }
         }
       }
@@ -445,29 +457,35 @@ export async function createStage({ canvas, wrap }) {
       const state = modules[m];
       if (!state) continue;
 
-      // articulation: a moving free bot slides its arms out; a docked one pulls
-      // them in.  An arm stows at once while airborne, or when its actual 3D
-      // geometry would touch another ball (grounded or not).
+      // articulation: arms flap up/down and pump in/out continuously, with
+      // larger strokes when a module is commanded or moving.  Airborne modules
+      // keep moving their arms instead of folding them flat; the collision
+      // checks below hide an arm when its actual tilted pose touches a ball.
       const vx = (p[0] - prev.m[m][0]) * fps;
       const vy = (p[1] - prev.m[m][1]) * fps;
       const vz = (z0 - (prev.z ? prev.z[m] : 0)) * fps;
-      const motion = Math.hypot(vx, vy) + Math.abs(vz);
-      const wantExt = on ? 0.06 : (z0 > 0.004 ? 0.0 : Math.min(1, 0.62 + motion * 4));
+      const cmdMag = Math.hypot(ax, ay);
+      const speed = Math.hypot(vx, vy, vz);
+      const effort = Math.min(1, Math.max(0, on ? 0 : cmdMag * 0.9, speed * 9));
+      const phase = 2 * Math.PI * (1.2 + 1.4 * effort) * (k / fps) + m * 1.15;
+      const wantExt = (on ? 0.55 : 0.80) + 0.22 * Math.sin(phase + 1.1);
       state.ext += (wantExt - state.ext) * 0.22;
       const nominalSlide = state.ext * maxExt;
-      const hideNear = nearBuckets && z0 <= 0.004 ? nearAny(m) : false;
+      const wantFlap = 0.15 + (0.28 + 0.85 * effort) * Math.sin(phase);
+      state.flap += (wantFlap - state.flap) * 0.28;
+      const flap = state.flap;
+      const hideNear = nearBuckets ? nearAny(m) : false;
 
       for (let a = 0; a < 2; a++) {
         const side = a === 0 ? 1 : -1;          // sim local y sign
         const idx = 2 * m + a;
-        let wantStow = (z0 > 0.004 || hideNear) ? 1 : stowT[idx];
-        if (useExact && !wantStow && armHits(m, side, nominalSlide, 1)) wantStow = 1;
+        let wantStow = hideNear ? 1 : stowT[idx];
+        if (useExact && !wantStow && armHits(m, side, nominalSlide, 1, flap)) wantStow = 1;
         state.stow[a] += (wantStow - state.stow[a]) * 0.3;
-        if (z0 > 0.004) state.stow[a] = 1;
         let kk = Math.max(0, 1 - state.stow[a]);
         let slide = state.ext * maxExt * kk;
         if (useExact) {
-          if (kk > 0 && armHits(m, side, slide, kk)) {
+          if (kk > 0 && armHits(m, side, slide, kk, flap)) {
             state.stow[a] = 1;
             kk = 0;
             slide = 0;
@@ -479,20 +497,25 @@ export async function createStage({ canvas, wrap }) {
           kk = 0;
           slide = 0;
         }
-        // arm axis in three.js local space is -side along Z
-        const dirx = -side * sy, dirz = -side * cy;
+        // Arm axis in three.js space: rotate the local -side Z axis by the
+        // module yaw and the vertical flap (about local X).
+        const cf = Math.cos(flap), sf = Math.sin(flap);
+        const phi = side * flap;
+        const cp = Math.cos(phi), sp = Math.sin(phi);
+        const f = side > 0 ? -1 : 1;
+        const dirx = -side * sy * cf;
+        const diry = sf;
+        const dirz = -side * cy * cf;
 
-        const put = (arr, base, c, s, szScale) => {
+        const put = (arr, base) => {
           const d = base + slide;
-          writeTRS(arr, idx * 16, c, s, cx + dirx * d, yy, cz + dirz * d, kk, kk, kk * szScale);
+          writeArmTRS(arr, idx * 16, cy, sy, f, cp, sp,
+                      cx + dirx * d, yy + diry * d, cz + dirz * d, kk);
         };
-        put(bulbArr, geos.BULB_OFF, cy, sy, 1);
-        // prism and nose point their narrow end outwards: flip 180 deg for +Y
-        const fc = side > 0 ? -cy : cy;
-        const fs = side > 0 ? -sy : sy;
-        put(prismArr, 0, fc, fs, 1);            // geometry already sits at root..tip
-        put(noseArr, geos.TIP_OFF, fc, fs, 1);  // nose mesh is pre-flattened
-        put(seamArr, geos.SEAM_OFF, cy, sy, 1);
+        put(bulbArr, geos.BULB_OFF);
+        put(prismArr, 0);            // geometry already sits at root..tip
+        put(noseArr, geos.TIP_OFF);  // nose mesh is pre-flattened
+        put(seamArr, geos.SEAM_OFF);
       }
     }
 
@@ -565,7 +588,7 @@ export async function createStage({ canvas, wrap }) {
       _filled: 0,
       _dock: new Array(n).fill(null),
     };
-    modules = Array.from({ length: n }, () => ({ ext: 0.6, stow: [0, 0] }));
+    modules = Array.from({ length: n }, () => ({ ext: 0.6, stow: [0, 0], flap: 0 }));
 
     // frame the action, not the whole grid
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
