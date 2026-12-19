@@ -165,7 +165,7 @@ export async function createStage({ canvas, wrap }) {
   let dirty = true;
 
   const api = {
-    playing: () => (data ? true : false),
+    playing: () => playing,
     duration: () => (data ? data.frames.length / fps : 0),
     fps: () => fps,
     index: () => index,
