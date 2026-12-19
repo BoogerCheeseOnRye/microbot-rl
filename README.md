@@ -115,12 +115,19 @@ at the matching CDN build) and deploys it. To preview that build locally:
 
 The first command writes `docs/`; the second serves it.
 
-The Assemble button uses `runs/v3/block6/best.pt` only if it exists, loads on the
-current plant, **and** forms the shape on two probe seeds; otherwise it falls back
-to the scripted assembler and says so in the app. No PPO policy has been trained
-on the 25 mm baseline yet. The old local checkpoint
-`checkpoints/block6_ball_v3.pt` was trained on the retired 12.6 mm plant and is
-not used.
+The Assemble button uses `checkpoints/block6_25mm.pt` only if it exists, loads on
+the current plant, **and** forms the shape on probe seeds 7 and 0 within 1200
+steps; otherwise it falls back to the scripted assembler and says so in the app.
+That checkpoint is a PPO policy trained on the 25 mm plant for `block6`: a
+behavior-cloning warm start from a local target-seeking controller (breakaway
+push, yaw breakaway, fly-over), then 80 PPO iterations (40,960 steps, lr 1e-5,
+gamma 0.995, success-weighted reward). The final PPO iterate ends training with
+1.00 stochastic success, 0.3 mm mean RMS and KL ~0; deterministic evaluation is
+40/40 on seeds 0-19 and 100-119, and 97/100 on held-out seeds 100-199 (117/120
+unique seeds formed, 0.24 mm mean RMS on the validation set; the app seed 7
+rollout docks 7/7 at 0.19 mm RMS). Pure PPO from scratch did not reach a reliable
+policy within the CPU budget, and the old 12.6 mm checkpoint is stale and not
+used.
 
 ## What is simulated
 
@@ -161,22 +168,28 @@ Verified locally on the current 25 mm plant (scripted assembler, no snap):
 block6, stack4 (2x2, two layers), pyramid6, cube8 (2x2x2) and tee5 each form on
 all 250 seeds tested (seeds 0-249, 1250/1250 runs), with 0.09-1.54 mm RMS,
 315-802 steps, and 0 broken welds. Pair, line4, stair6, wall7 and tower6 also
-form on 20/20 seeds each (0.09-1.12 mm RMS). The app's seed 7 rollouts:
-block6 docks 7/7 with 0.39 mm RMS; stack4 4/4 with 0.25 mm RMS; the walk gait
-moves the line centroid from 80 mm to 5.6 mm from the goal in 5.52 s, relatches
-3 of 3 welds and uses three EPM pulses (0.24 J total), `formed` true. In the
-exported scenes the fastest module moves 1.47 mm per 120 Hz frame (0.176 m/s)
-in assemble and stack; the walker reaches 4.97 mm per frame (0.596 m/s) only
-during its gravity-driven descent.
+form on 20/20 seeds each (0.09-1.12 mm RMS). The app's seed 7 rollouts after the
+25 mm PPO build: block6 uses the learned PPO policy and docks 7/7 with 0.19 mm
+RMS and `formed` true (10.0 s, 1200 steps); stack4 4/4 with 0.25 mm RMS; the
+walk gait moves the line centroid from 80 mm to 5.6 mm from the goal in 5.52 s,
+relatches 3 of 3 welds and uses three EPM pulses (0.24 J total), `formed` true.
+The exported scene records per-frame actions so the viewer draws thruster jets
+from the same commands the physics applied; arms are film art and stow away
+while a module is airborne or when a ball lies in the arm's swept volume.
 
 ## Status, honestly
 
 The plant, art, arbitrary-lattice and intent layers are in place on the 25 mm
-baseline. **No PPO retrain has run on this plant yet**, so the app uses the
-scripted assembler for Assemble and keeps a quality gate that will switch to a
-learned policy once one forms the shape. The scripted stack, assemble and walk
-demos complete their structures and relatch all welds. The current observation
-still assumes external motion capture; an onboard-only swarm is not solved.
+baseline. **The `block6` Assemble policy is trained on this plant**
+(`checkpoints/block6_25mm.pt`, PPO fine-tuned after behavior-cloning warm start)
+and wired behind the quality gate; it forms 117/120 evaluated seeds, and the app
+still falls back to the scripted assembler if the checkpoint is missing or fails
+its two probe seeds. The stack and walk demos remain scripted and complete their
+structures and relatch all welds. The viewer now shows cyan thruster jets from
+the recorded actions and stows the film-art arms while airborne or near a
+neighbour; the plant itself still has no arm collisions (arms are presentation
+only, fold-flat in hardware). The current observation still assumes external
+motion capture; an onboard-only swarm is not solved.
 See `design/MODULE_SPEC.md` for what is realistic at this scale, what is not,
 and the 2-10 module prototype plan that can falsify the remaining numbers.
 
