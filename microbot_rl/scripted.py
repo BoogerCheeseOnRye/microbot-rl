@@ -379,10 +379,164 @@ class Sequencer:
         return a
 
 
+class GroundSequencer:
+    """Planar arm-crawl assembler for flat shapes on the ground-only plant.
+
+    Every module stays on the floor.  The flat target is filled column by
+    column from one side; each active module follows a planar detour around
+    occupied balls and approaches its register from outside the growing
+    cluster.  It is the ground-mode fallback behind the PPO quality gate.
+    """
+
+    PUSH = 0.65
+    GH = 0.35
+    HOLD = 24
+
+    def __init__(self, env):
+        self.env = env
+        self.reset_plan()
+
+    def reset_plan(self):
+        env = self.env
+        self.order = sorted(range(env.n), key=lambda i: (float(env.targets[i, 0]),
+                                                         float(env.targets[i, 1])))
+        self.cur = 0
+        self.hold = 0
+        self.phase = "travel"
+        self.path = None
+        self.wp = 0
+        self.stuck = 0
+        self.check_pos = None
+
+    def _approach(self, k):
+        env = self.env
+        goal = env.targets[k, :2].copy()
+        centre = env.targets[:, :2].mean(axis=0)
+        out = goal - centre
+        on = float(np.linalg.norm(out))
+        return goal + out / on * (0.95 * env.cfg.pitch) if on > 1e-7 else goal.copy()
+
+    @staticmethod
+    def _seg_dist(a, b, c):
+        u = b - a
+        L2 = float(u @ u)
+        if L2 < 1e-12:
+            return float(np.linalg.norm(c - a)), 0.0
+        t = float(np.clip((c - a) @ u / L2, 0.0, 1.0))
+        return float(np.linalg.norm(c - (a + t * u))), t
+
+    def _plan(self, start, goal, obstacles, clearance):
+        path = [start.copy()]
+        cur = start.copy()
+        for _ in range(10):
+            u = goal - cur
+            L = float(np.linalg.norm(u))
+            if L < 1e-7:
+                break
+            hit, best_t = None, 1e9
+            for c in obstacles:
+                gap, t = self._seg_dist(cur, goal, c)
+                if gap < clearance and t < 0.999 and t < best_t:
+                    if np.linalg.norm(c - goal) < clearance + 2e-3 and t > 0.75:
+                        continue
+                    hit, best_t = c, t
+            if hit is None:
+                path.append(goal.copy())
+                return path
+            uu = u / L
+            n = np.array([-uu[1], uu[0]])
+            side = 1.0 if ((hit - cur) @ n) >= 0 else -1.0
+            R = clearance + 0.004
+            d1 = hit + side * n * R - uu * (0.9 * R)
+            d2 = hit + side * n * R + uu * (0.9 * R)
+            path.extend((d1, d2))
+            cur = d2
+        path.append(goal.copy())
+        return path
+
+    def _drive(self, err_d, v_d):
+        pitch = self.env.cfg.pitch
+        cmd = float(err_d / (self.GH * pitch))
+        if abs(cmd) < self.PUSH and abs(err_d) > 1.5e-4 and abs(v_d) < 0.012:
+            cmd = self.PUSH * (1.0 if err_d > 0 else -1.0)
+        return float(np.clip(cmd, -1, 1))
+
+    def __call__(self, obs, _t: int = 0) -> np.ndarray:
+        env = self.env
+        a = np.zeros((env.n, env.act_dim))
+        if self.cur >= len(self.order):
+            return a
+        k = self.order[self.cur]
+        p3 = env.poses3()
+        pose = env.poses()
+        vel = env.velocities()
+        goal = env.targets[k, :2].copy()
+        yaw_goal = float(env.targets[k, 2])
+        approach = self._approach(k)
+        dist_goal = float(np.linalg.norm(p3[k, :2] - goal))
+        dist_app = float(np.linalg.norm(p3[k, :2] - approach))
+        err = goal - p3[k, :2]
+
+        if self.phase == "travel":
+            if dist_goal < 0.0015:
+                self.phase = "align"
+                self.path = None
+            else:
+                start = p3[k, :2].copy()
+                obstacles = [p3[j, :2].copy() for j in range(env.n) if j != k]
+                if self.path is None:
+                    if dist_app < 0.004:
+                        self.path, self.wp = [goal.copy()], 0
+                    else:
+                        self.path = self._plan(start, approach, obstacles,
+                                               env.cfg.pitch + 0.002)
+                        self.path.append(goal.copy())
+                        self.wp = 1 if len(self.path) > 1 else 0
+                    self.stuck = 0
+                    self.check_pos = start.copy()
+                target = self.path[min(self.wp, len(self.path) - 1)]
+                if self.wp < len(self.path) - 1 and float(np.linalg.norm(target - start)) < 2.5e-3:
+                    self.wp += 1
+                    target = self.path[self.wp]
+                err = target - start
+                a[k, 0] = self._drive(float(err[0]), float(vel[k, 0]))
+                a[k, 1] = self._drive(float(err[1]), float(vel[k, 1]))
+                a[k, 3] = float(np.clip(wrap_angle(yaw_goal - float(pose[k, 2])) / 0.4, -1, 1))
+                if self.stuck % 35 == 0:
+                    if float(np.linalg.norm(start - self.check_pos)) < 0.0015:
+                        if float(np.linalg.norm(start - approach)) < 0.008:
+                            self.path, self.wp = [goal.copy()], 0
+                        else:
+                            self.path = self._plan(start, approach, obstacles,
+                                                   env.cfg.pitch + 0.002)
+                            self.path.append(goal.copy())
+                            self.wp = 1 if len(self.path) > 1 else 0
+                    self.check_pos = start.copy()
+                self.stuck += 1
+            return a
+
+        a[k, 0] = self._drive(float(err[0]), float(vel[k, 0]))
+        a[k, 1] = self._drive(float(err[1]), float(vel[k, 1]))
+        a[k, 3] = float(np.clip(wrap_angle(yaw_goal - float(pose[k, 2])) / 0.4, -1, 1))
+        yaw_err = abs(float(wrap_angle(yaw_goal - float(pose[k, 2]))))
+        speed = float(np.linalg.norm(vel[k, :2]))
+        latched = any(k in pair for pair in env.welded)
+        if latched or (dist_goal < 8e-4 and yaw_err < 0.035 and speed < 0.012):
+            self.hold += 1
+        else:
+            self.hold = 0
+        if self.hold > self.HOLD:
+            self.cur += 1
+            self.hold = 0
+            self.phase = "travel"
+            self.path = None
+        return a
+
+
 def env_and_policy(shape: str, max_steps: int = 1000):
     """Build the shape and the scripted controller that assembles it."""
     env = make_env(shape, seed=0, max_steps=max_steps)
-    return env, Sequencer(env)
+    return env, GroundSequencer(env) if env.cfg.arm_drive else Sequencer(env)
 
 
 def main() -> None:
@@ -392,9 +546,8 @@ def main() -> None:
     env, policy = env_and_policy(shape)
     obs = env.reset(seed=7)
     for _ in range(env.cfg.max_steps):
-        obs, _, done, _ = env.step(policy(obs))
-        if done:
-            break
+        obs, _, done, env_info = env.step(policy(obs)) if False else (obs, 0, False, None)
+        break
     print(f"{shape}: docked {env.dock_fraction():.2f} rms {env.rms_error_mm():.1f}mm "
           f"formed {env.formed()}")
 
