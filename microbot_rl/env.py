@@ -146,6 +146,7 @@ class MicroAssemblyEnv:
         self.episode_return = 0.0
         self.thrust_state = np.zeros(self.n)
         self.broken_links = 0
+        self.last_action = np.zeros((self.n, self.act_dim))
         self._obs_cache = None
         self._deactivate_all_welds()
 
@@ -236,6 +237,7 @@ class MicroAssemblyEnv:
         self.episode_return = 0.0
         self.thrust_state = np.zeros(self.n)
         self.broken_links = 0
+        self.last_action = np.zeros((self.n, self.act_dim))
 
         mujoco.mj_forward(self.model, self.data)
         self.perm = self._assign(self.poses())
@@ -249,6 +251,7 @@ class MicroAssemblyEnv:
     def step(self, action: np.ndarray):
         cfg = self.cfg
         a = np.clip(np.asarray(action, dtype=np.float64).reshape(self.n, self.act_dim), -1.0, 1.0)
+        self.last_action = a.copy()
 
         # 1. thrusters.  Planar and yaw are velocity servos (inertia-scaled so the
         #    tiny yaw axis stays stable).  Vertical is a real thrust force: a_z is the
@@ -368,6 +371,7 @@ class MicroAssemblyEnv:
         for eq in range(self.n_welds):
             self.data.eq_active[eq] = 0
             self.model.eq_data[eq, 10] = 1.0     # torquescale
+        self.pair_eq = {}
 
     def _bind_welds(self) -> None:
         """Point weld slot k at the body pair of planned dock ``self.pairs[k]``."""
