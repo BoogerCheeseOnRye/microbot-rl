@@ -8,7 +8,7 @@ itself: a 12.6 mm ball, the diameter of the connector, so two docked balls touch
 exactly at one pitch in x, y and z and a ball never wedges on a neighbour's edge.
 
 Unlike the earlier planar model, **contacts are on**: the floor collides with
-the balls and balls collide with each other, so nothing can pass through
+the cells and cells collide with each other, so nothing can pass through
 anything.  Latched pairs are held by *welds* (one equality per latch, inactive
 until the pair docks), which means a docked cluster is a real rigid assembly
 sitting on the floor under gravity rather than a pose written by the environment.
