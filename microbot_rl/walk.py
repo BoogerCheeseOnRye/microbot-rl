@@ -252,7 +252,6 @@ class WalkEnv(MicroAssemblyEnv):
                 errs = np.linalg.norm(options - d[None, :], axis=1)
                 k = int(np.argmin(errs))
                 if errs[k] < limit:
-                    uy = np.array([-pitch * s, pitch * c, 0.0])
                     out.append((i, j, options[k].copy(), float(errs[k])))
         return out
 
