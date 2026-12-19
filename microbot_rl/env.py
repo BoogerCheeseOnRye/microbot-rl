@@ -23,13 +23,13 @@ Modelling decisions worth knowing about:
 * Vertical motion is a **thrust force** (``vz`` commands acceleration, no gravity
   compensation), so an idle module falls and rests on the floor or on whatever is
   under it.  ``acc_max_z`` is well above gravity so a module can climb and hover.
-* Latched clusters are welded.  Welded members sit at exactly one pitch and their
-  contacts are zero-penetration, so contacts stay on for every pair and nothing
-  fights the weld -- there is no per-cluster contact bitmask, which is what lets
-  the swarm grow past the old 15-group cap.
-* Magnets are passive: a free module is pulled towards the register of a
-  not-yet-latched partner inside ``cfg.mag_reach``, in the plane.  Height is the
-  controller's job.
+* Latched clusters are welded at the pose the physics reached: the magnets and
+  contacts bring the balls together and the latch only freezes that pose.  There
+  is no teleport snap and no per-cluster contact bitmask.
+* Magnets are passive and 3D: a free module is pulled towards a not-yet-latched
+  lattice neighbour once it is inside ``cfg.mag_reach`` of its docked register,
+  in 3D, so a module can be hauled onto the ball above or below it as well as
+  sideways.
 * Every observation is **fixed size for any swarm size**: the module's own slot
 error, velocity, heading, time left and the collective dock fraction, plus the
 K nearest other modules (``cfg.obs_neighbours``).  There is no all-pairs term, so
@@ -268,26 +268,27 @@ class MicroAssemblyEnv:
                 qfrc[cluster.members] = 0.0
         self.data.qfrc_applied[self.dof_adr] = qfrc
 
-        pose = self.poses()  # pre-integration poses, used by the magnet field
+        p3 = self.poses3()  # pre-integration poses, used by the magnet field
 
-        # 2. passive magnets: pull free shards towards a not-yet-latched partner's
-        #    register, in the plane and only when they are at the same height
+        # 2. passive magnets: two lattice-adjacent balls attract towards their
+        #    docked register (the vector ``off``) once their centres are within
+        #    mag_reach of it, in 3D.  The field closes the last millimetres and
+        #    self-aligns a ball onto the one above or below it, then the latch
+        #    freezes the pose the physics reached.
         self.data.xfrc_applied[:] = 0.0
         for i, j, off in self.pairs:
             if (i, j) in self.welded:
                 continue
-            if abs(float(self.z[j] - self.z[i])) > 0.5 * cfg.module_height:
+            err = off - (p3[j] - p3[i])
+            e = float(np.linalg.norm(err))
+            if e < 1e-9 or e > cfg.mag_reach:
                 continue
-            d = pose[j, :2] - pose[i, :2]
-            sep = float(np.linalg.norm(d))
-            if sep < 1e-9 or sep > cfg.pitch + cfg.mag_reach:
-                continue
-            f = cfg.magnet_force * max(0.0, 1.0 - (sep - cfg.pitch) / cfg.mag_reach)
-            u = d / sep
+            f = cfg.magnet_force * (1.0 - e / cfg.mag_reach)
+            u = err / e
             if i not in self.cluster_of:
-                self.data.xfrc_applied[self.body_ids[i], :2] -= f * u
+                self.data.xfrc_applied[self.body_ids[i], :3] -= f * u
             if j not in self.cluster_of:
-                self.data.xfrc_applied[self.body_ids[j], :2] += f * u
+                self.data.xfrc_applied[self.body_ids[j], :3] += f * u
 
         # 3. integrate (contacts are real: floor, other shards, other clusters)
         for _ in range(cfg.frame_skip):
@@ -412,41 +413,28 @@ class MicroAssemblyEnv:
                 continue
             if abs(float(wrap_angle(pose[j, 2] - pose[i, 2]))) > self.cfg.dock_angle:
                 continue
+            # a free ball must be seated at its own layer height before a face
+            # magnet can grab: otherwise a ball still descending past a side
+            # neighbour would weld to it in mid-air, above its base slot
+            unseated = any(
+                m not in self.cluster_of
+                and abs(float(pose3[m, 2]) - float(self.targets[m, 2])) > 0.6 * self.cfg.dock_tol_z
+                for m in (i, j)
+            )
+            if unseated:
+                continue
             self._latch(i, j, off)
             new.append((i, j))
         return new
 
     def _latch(self, i: int, j: int, offset: np.ndarray) -> None:
-        """Snap the smaller side into exact register, then weld the pair."""
-        mi = self._cluster_members(i)
-        mj = self._cluster_members(j)
-        pose3 = self.poses3()
-        pose = self.poses()
-        if len(mj) <= len(mi):
-            self._snap(mj, pose3[j], pose3[i] + offset, float(pose[i, 2]), float(pose[j, 2]))
-        else:
-            self._snap(mi, pose3[i], pose3[j] - offset, float(pose[j, 2]), float(pose[i, 2]))
+        """Weld the pair at the pose the physics reached.
+
+        Nothing teleports: the magnets and contacts bring the two balls
+        together and the latch only freezes the measured relative pose.
+        """
         self._weld(i, j)
         self._rebuild_clusters()
-
-    def _cluster_members(self, m: int) -> list[int]:
-        idx = self.cluster_of.get(m)
-        return list(self.clusters[idx].members) if idx is not None else [m]
-
-    def _snap(self, members: list[int], pose_from: np.ndarray, target: np.ndarray,
-              target_yaw: float, from_yaw: float) -> None:
-        """Rigidly move a group so a given member lands exactly on its register."""
-        pose = self.poses()
-        pose3 = self.poses3()
-        dyaw = float(wrap_angle(target_yaw - from_yaw))
-        c, s = math.cos(dyaw), math.sin(dyaw)
-        for m in members:
-            d = pose[m, :2] - pose_from[:2]
-            self.data.qpos[self.qpos_adr[m, 0]] = target[0] + c * d[0] - s * d[1]
-            self.data.qpos[self.qpos_adr[m, 1]] = target[1] + s * d[0] + c * d[1]
-            self.data.qpos[self.qpos_adr[m, 2]] = target[2] + (pose3[m, 2] - pose_from[2])
-            self.data.qpos[self.qpos_adr[m, 3]] = wrap_angle(pose[m, 2] + dyaw)
-            self.data.qvel[self.dof_adr[m]] = 0.0
 
     # ----------------------------------------------------------------- reward
     def _reward(self, action: np.ndarray, new_pairs: list[tuple[int, int]]) -> np.ndarray:
