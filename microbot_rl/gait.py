@@ -25,19 +25,25 @@ class Gait:
         self.rear = 0
         self.lead = 0.0
 
+    def _aim(self) -> None:
+        """Pick the rear shard and the front of the line for the next step."""
+        p = self.env.poses()
+        self.rear = int(np.argmin(p[:, 0]))
+        self.lead = float(p[:, 0].max())
+
     def _next(self) -> None:
         order = ["release", "climb", "travel", "descend", "settle"]
         self.phase = order[(order.index(self.phase) + 1) % len(order)]
         self.timer = 0
         if self.phase == "release":
-            p = self.env.poses()
-            self.rear = int(np.argmin(p[:, 0]))
-            self.lead = float(p[:, 0].max())
+            self._aim()
 
     def __call__(self, obs, _t: int = 0) -> np.ndarray:
         env = self.env
         a = np.zeros((env.n, env.act_dim))
         self.timer += 1
+        if self.phase == "release" and self.timer == 1:
+            self._aim()                # the episode starts mid-cycle: aim first
         r, z = self.rear, float(env.z[self.rear])
 
         # vertical is thrust: hover_boost is 1g, everything else adds or removes lift,
@@ -59,9 +65,10 @@ class Gait:
             if z > 0.018 or self.timer > 60:
                 self._next()
         elif self.phase == "travel":
-            a[r, 0] = 1.0 if env.poses()[r, 0] < self.lead + 0.034 else 0.0
+            step = 1.3 * env.cfg.pitch          # one ball pitch plus clearance
+            a[r, 0] = 1.0 if env.poses()[r, 0] < self.lead + step else 0.0
             a[r, 2] = hold(0.017)
-            if env.poses()[r, 0] >= self.lead + 0.034 or self.timer > 220:
+            if env.poses()[r, 0] >= self.lead + step or self.timer > 220:
                 self._next()
         elif self.phase == "descend":
             # let gravity do the work, then catch it just above the floor
