@@ -6,7 +6,10 @@ second layer, with real contacts doing the collision work and welds holding the
 structure together.
 
 One module moves at a time (a real assembler would do the same); everything else
-parks where it is with thrusters off.  If the active module is blocked by a
+parks where it is with thrusters off, except a module already on station, which
+keeps station (position and heading) with its own thrusters until the magnets
+close the latch.  Nothing is teleported: the latch freezes the pose the physics
+reached.  If the active module is blocked by a
 parked neighbour on its way to its slot it lifts, flies over and drops into its
 slot, where its ball touches the neighbour's ball and the weld closes.
 
@@ -45,12 +48,16 @@ class Sequencer:
         if not free:
             return None
 
-        # prefer a module that is adjacent to something already welded, so the
-        # structure grows outwards instead of modules flying across each other
-        def score(k: int) -> float:
+        # grow the structure from the ground up and outwards: prefer a module
+        # whose slot is adjacent to a module already welded or on station, then
+        # a floor-level slot, then the nearest one.  Bottom layers finish before
+        # anything is stacked on them, so a upper module never welds to an
+        # overhanging partner before its base is in place.
+        def score(k: int) -> tuple:
             adj = [j if i == k else i for i, j, _ in env.pairs if k in (i, j)]
-            near = any(x in docked for x in adj)
-            return (0 if near else 1, float(np.linalg.norm(env.poses3()[k] - env.targets[k])))
+            near = any(x in docked or x in self.placed for x in adj)
+            level = int(round(float(env.targets[k, 2]) / (0.5 * env.cfg.module_height)))
+            return (0 if near else 1, level, float(np.linalg.norm(env.poses3()[k] - env.targets[k])))
 
         return min(free, key=score)
 
@@ -77,14 +84,43 @@ class Sequencer:
         height = env.cfg.module_height
         hov = env.cfg.hover
         p = env.poses3()
+        yaw = env.poses()[:, 2]
         docked = self._docked()
 
-        # everyone except the active module parks: planar thrusters off, and if
-        # it happens to be off the floor it just holds its height
+        g_xy = 0.5 * pitch
+
+        def drive(d: int, err_d: float, v_d: float) -> float:
+            # stiff gain plus a small breakaway push: floor friction (mu 0.20)
+            # and ball-on-ball friction (mu 0.05) eat tiny commands, so when a
+            # module is nearly stopped a fraction of a millimetre off its slot
+            # it still asks for a real push -- but only while stopped, otherwise
+            # the fixed push would relay-chatter around the slot
+            cmd = float(err_d / g_xy)
+            if abs(cmd) < 0.36 and abs(err_d) > 2e-4 and abs(v_d) < 0.015:
+                cmd = 0.36 * (1.0 if err_d > 0 else -1.0)
+            return float(np.clip(cmd, -1, 1))
+
+        # everyone except the active module:
+        #  * a module already on station keeps station: it holds its slot and
+        #    heading with its own thrusters until the magnets close the latch
+        #    (contacts from an arriving neighbour would otherwise spin it away);
+        #  * any other waiting module parks with planar thrusters off and holds
+        #    its height only if it happens to be off the floor.
         for m in range(env.n):
             if m == k or m in docked:
                 continue
-            if env.z[m] > 0.002:
+            if m in self.placed:
+                hm = env.targets[m] - p[m]
+                vm = env.velocities()[m]
+                a[m, 0] = drive(0, float(hm[0]), float(vm[0]))
+                a[m, 1] = drive(1, float(hm[1]), float(vm[1]))
+                a[m, 3] = float(np.clip(wrap_angle(0.0 - yaw[m]) / 0.4, -1, 1))
+                if env.targets[m, 2] > 0.5 * height:
+                    a[m, 2] = float(np.clip(hov + np.clip(float(hm[2]) / 0.008, -1, 1) * 0.28
+                                            - 3.0 * float(vm[2]), 0.0, 1.0))
+                elif env.z[m] > 0.002:
+                    a[m, 2] = float(np.clip(hov - 2.0 * float(vm[2]), 0.0, 1.0))
+            elif env.z[m] > 0.002:
                 vz = float(env.velocities()[m, 2])
                 a[m, 2] = float(np.clip(hov - 2.0 * vz, 0.0, 1.0))
 
@@ -112,19 +148,10 @@ class Sequencer:
         elif self.stall > 25:
             lift = height + 0.004
 
-        # stiff gain plus a small breakaway push: floor friction (mu 0.20) and
-        # ball-on-ball friction (mu 0.05) eat tiny commands, so when a module
-        # is nearly stopped a fraction of a millimetre off its slot it still
-        # asks for a real push -- but only while stopped, otherwise the fixed
-        # push would relay-chatter around the slot
-        g_xy = 0.5 * pitch
         v = env.velocities()[k]
         for d in (0, 1):
-            cmd = float(err[d] / g_xy)
-            if abs(cmd) < 0.36 and abs(err[d]) > 2e-4 and abs(float(v[d])) < 0.015:
-                cmd = 0.36 * (1.0 if err[d] > 0 else -1.0)
-            a[k, d] = float(np.clip(cmd, -1, 1))
-        a[k, 3] = np.clip(wrap_angle(0.0 - p[k, 2]) / 0.4, -1, 1)
+            a[k, d] = drive(d, float(err[d]), float(v[d]))
+        a[k, 3] = np.clip(wrap_angle(0.0 - yaw[k]) / 0.4, -1, 1)
 
         # vertical is thrust, not a velocity target: hover is ~1g out of the 2g
         # budget, so a module resting where it belongs just switches off.  The
@@ -137,9 +164,9 @@ class Sequencer:
                   - 3.0 * float(env.velocities()[k, 2]))
         a[k, 2] = float(np.clip(az, 0.0, 1.0))
 
-        # hand over once it is on station *and* facing the lattice, then give the
-        # latch a beat to snap the pair into register
-        on_station = float(np.linalg.norm(err)) < 0.25 * pitch and abs(float(p[k, 2])) < 0.10
+        # hand over once it is on station *and* facing the lattice; from then on
+        # it keeps station until the magnets and contacts close the latch
+        on_station = float(np.linalg.norm(err)) < 0.25 * pitch and abs(float(yaw[k])) < 0.04
         if on_station:
             self.hold += 1
             if self.hold > 15:
