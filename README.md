@@ -60,10 +60,12 @@ one arm's axis hides/stows that arm in the viewer so dense blocks pack ball to b
 - **Viewer for massive swarms**: `web/stage.js` draws every part with six
   `InstancedMesh`es (ball, bulb, prism, nose, seam, shadow). Draw calls stay
   constant and frame cost grows linearly with n; one code path covers 4 modules
-  or thousands. Up to 128 modules arms hide from an exact 3D arm-vs-ball test;
-  for larger swarms a 3D spatial-hash proximity rule hides both arms whenever
-  any other ball centre is within the 2.618 x size maximum arm reach, keeping
-  the same no-intersection guarantee without a per-pair arm test.
+  or thousands. Arms flap up and down and pump in and out during motion,
+  including while airborne. Up to 128 modules arms hide from an exact 3D
+  arm-vs-ball test of the tilted pose; for larger swarms a 3D spatial-hash
+  proximity rule hides both arms whenever any other ball centre is within the
+  2.618 x size maximum arm reach, keeping the same no-intersection guarantee
+  without a per-pair arm test.
 
 ## Brain-computer interface / swarm intent
 
@@ -179,11 +181,12 @@ RMS and `formed` true (10.0 s, 1200 steps); stack4 4/4 with 0.25 mm RMS; the
 walk gait moves the line centroid from 80 mm to 5.6 mm from the goal in 5.52 s,
 relatches 3 of 3 welds and uses three EPM pulses (0.24 J total), `formed` true.
 The exported scene records per-frame actions so the viewer draws thruster jets
-from the same commands the physics applied; arms are film art and fold away
-while a module is airborne, or hide when the drawn arm shape (bulb, taper,
-nose and seam) would touch another ball, grounded or not. The check runs against
-the actual 3D ball centres on every frame; in the Assemble and Stack rollouts no
-visible arm intersects a ball.
+from the same commands the physics applied; arms are film art and flap up/down
+and slide in/out while a module moves, including while airborne. An arm hides
+only when its drawn tilted shape (bulb, taper, nose and seam) would touch
+another ball, grounded or not. The check runs against the actual 3D ball centres
+on every frame; in the Walk, Assemble and Stack rollouts no visible arm
+intersects a ball.
 
 ## Status, honestly
 
@@ -194,9 +197,9 @@ and wired behind the quality gate; it forms 117/120 evaluated seeds, and the app
 still falls back to the scripted assembler if the checkpoint is missing or fails
 its two probe seeds. The stack and walk demos remain scripted and complete their
 structures and relatch all welds. The viewer now shows cyan thruster jets from
-the recorded actions and stows the film-art arms while airborne or near a
-neighbour; the plant itself still has no arm collisions (arms are presentation
-only, fold-flat in hardware). The current observation still assumes external
+the recorded actions and flaps the film-art arms during motion, hiding an arm
+when its drawn pose would touch another ball; the plant itself still has no arm
+collisions (arms are presentation only, fold-flat in hardware). The current observation still assumes external
 motion capture; an onboard-only swarm is not solved.
 See `design/MODULE_SPEC.md` for what is realistic at this scale, what is not,
 and the 2-10 module prototype plan that can falsify the remaining numbers.
