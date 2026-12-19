@@ -198,8 +198,9 @@ new policy. Do not claim the current observation works without tracking.
 - latch compliance/backlash, adhesive/contact wear and debris;
 - blocked thruster ports on interior modules;
 - sensor calibration, dropped packets and clock skew;
-- a learned PPO policy on the 25 mm plant (the old 12.6 mm checkpoint is
-  stale and must not be used).
+- learned policies for every shape and task: only `block6` has a trained PPO
+  policy (`checkpoints/block6_25mm.pt`); the walk and stack demos are scripted.
+  The old 12.6 mm checkpoint is stale and must not be used.
 
 ## What is realistic and what is not
 
