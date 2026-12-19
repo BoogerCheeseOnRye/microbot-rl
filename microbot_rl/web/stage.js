@@ -85,6 +85,10 @@ export async function createStage({ canvas, wrap }) {
     // torus lies in the XY plane with its axis along Z: ready for the arm axis
     const seam = new THREE.TorusGeometry(SEAM_R, size * 0.0095, 6, 44);
 
+    // exhaust plume: extends along local -Y from the ball surface
+    const jet = new THREE.CylinderGeometry(size * 0.075, size * 0.20, size, 8, 1, true);
+    jet.translate(0, -size * 0.5, 0);
+
     // nose is a slightly flattened sphere (old art: nose.scale.x = 0.62)
     const nose = new THREE.SphereGeometry(R1, 12, 8);
     nose.scale(1, 1, 0.62);
@@ -95,6 +99,7 @@ export async function createStage({ canvas, wrap }) {
       prism,
       nose,
       seam,
+      jet,
       slot: new THREE.SphereGeometry(BALL_R * 0.94, 10, 8),
       shadow: (() => {
         const g = new THREE.CircleGeometry(BALL_R * 1.45, 18);
@@ -134,6 +139,10 @@ export async function createStage({ canvas, wrap }) {
       shellLod: new THREE.MeshLambertMaterial({ color: 0xffffff }),
       armLod: new THREE.MeshLambertMaterial({ color: 0xffffff }),
       prismLod: new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }),
+      jet: new THREE.MeshBasicMaterial({
+        color: 0x38e1ff, transparent: true, opacity: 0.55, depthWrite: false,
+        blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      }),
     };
     geoSize = size;
   }
@@ -177,6 +186,12 @@ export async function createStage({ canvas, wrap }) {
     armFree: new THREE.Color(0x0b0d11), armDocked: new THREE.Color(0x131a24),
     seamFree: new THREE.Color(0x0e2730), seamDocked: new THREE.Color(0x4fd8f0),
   };
+  const JET_UP = new THREE.Vector3(0, 1, 0);
+  const jetDir = new THREE.Vector3();
+  const jetPos = new THREE.Vector3();
+  const jetQuat = new THREE.Quaternion();
+  const jetScale = new THREE.Vector3();
+  const jetMat = new THREE.Matrix4();
 
   function setFrame(i) {
     if (!data) return;
@@ -214,6 +229,7 @@ export async function createStage({ canvas, wrap }) {
     const noseArr = inst.nose.instanceMatrix.array;
     const seamArr = inst.seam.instanceMatrix.array;
     const shArr = inst.shadow.instanceMatrix.array;
+    const jetArr = inst.jet.instanceMatrix.array;
     let colorsDirty = false;
     let firstFill = inst._filled !== n;
     if (firstFill) {
@@ -223,6 +239,45 @@ export async function createStage({ canvas, wrap }) {
         inst[key].instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * 2 * n), 3);
       }
       inst._filled = n;
+    }
+
+    // collision-aware arm stow for small swarms: an arm folds away if any
+    // other ball lies in its swept volume, not only when latched along the axis
+    if (n <= 128) {
+      const cell = size * 2.4;
+      const buckets = new Map();
+      for (let m = 0; m < n; m++) {
+        const key = `${Math.floor(f.m[m][0] / cell)},${Math.floor(f.m[m][1] / cell)}`;
+        const list = buckets.get(key);
+        if (list) list.push(m); else buckets.set(key, [m]);
+      }
+      for (let m = 0; m < n; m++) {
+        const pm = f.m[m], zm = f.z ? f.z[m] : 0;
+        const c = Math.cos(pm[2]), s = Math.sin(pm[2]);
+        const kx = Math.floor(pm[0] / cell), ky = Math.floor(pm[1] / cell);
+        for (let side = 0; side < 2; side++) {
+          if (stowT[2 * m + side]) continue;
+          const sg = side === 0 ? 1 : -1;
+          const ux = -s * sg, uy = c * sg;   // arm axis in sim xy
+          outer: for (let bx = kx - 1; bx <= kx + 1; bx++) {
+            for (let by = ky - 1; by <= ky + 1; by++) {
+              const list = buckets.get(`${bx},${by}`);
+              if (!list) continue;
+              for (const j of list) {
+                if (j === m) continue;
+                const pj = f.m[j], zj = f.z ? f.z[j] : 0;
+                if (Math.abs(zj - zm) > 0.8 * size) continue;
+                const dx = pj[0] - pm[0], dy = pj[1] - pm[1];
+                const t = dx * ux + dy * uy;
+                if (t > 0.35 * size && t < 2.05 * size) {
+                  const perp = Math.abs(-dx * uy + dy * ux);
+                  if (perp < 0.68 * size) { stowT[2 * m + side] = 1; break outer; }
+                }
+              }
+            }
+          }
+        }
+      }
     }
 
     const maxExt = size * 0.238;      // visual arm slide
@@ -242,7 +297,33 @@ export async function createStage({ canvas, wrap }) {
       const sc = 1 + lift * 10;
       writeTRS(shArr, m * 16, 1, 0, cx, 0.0005, cz, sc, 1, sc);
 
+      // thruster plume: opposite the commanded force vector.  Sim x,y map to
+      // three X,-Z, and v_max/accel gives planar 6 m/s^2 vs 16 m/s^2 vertical.
+      // Latched modules show no plume: in the walk task their thrusters are
+      // locked off by the latch, and a docked cluster only needs small holding
+      // forces that the EPM weld and floor friction absorb.
       const on = latched.has(m);
+      const cmd = f.a && f.a.length > m ? f.a[m] : null;
+      const ax = cmd ? cmd[0] : 0, ay = cmd ? cmd[1] : 0, az = cmd ? cmd[2] : 0;
+      const fx = ax * 6.0, fy = az * 16.0, fz = -ay * 6.0;
+      const fmag = Math.hypot(fx, fy, fz);
+      if (fmag > 0.3 && !on) {
+        const inten = Math.min(1, fmag / 10.0);
+        jetDir.set(-fx / fmag, -fy / fmag, -fz / fmag);
+        jetPos.set(cx + jetDir.x * geos.BALL_R * 0.95,
+                   yy + jetDir.y * geos.BALL_R * 0.95,
+                   cz + jetDir.z * geos.BALL_R * 0.95);
+        jetDir.multiplyScalar(-1.0);          // local +Y points against exhaust
+        jetQuat.setFromUnitVectors(JET_UP, jetDir);
+        jetScale.set(0.55 + 0.45 * inten, 0.18 + 0.50 * inten, 0.55 + 0.45 * inten);
+        jetMat.compose(jetPos, jetQuat, jetScale);
+        jetMat.toArray(jetArr, m * 16);
+      } else {
+        jetMat.makeScale(0, 0, 0);
+        jetMat.setPosition(cx, yy, cz);
+        jetMat.toArray(jetArr, m * 16);
+      }
+
       const changed = firstFill || inst._dock[m] !== on;
       if (changed) inst._dock[m] = on;
       if (changed) {
@@ -268,13 +349,13 @@ export async function createStage({ canvas, wrap }) {
       const vy = (p[1] - prev.m[m][1]) * fps;
       const vz = (z0 - (prev.z ? prev.z[m] : 0)) * fps;
       const motion = Math.hypot(vx, vy) + Math.abs(vz);
-      const wantExt = on ? 0.06 : Math.min(1, 0.62 + motion * 4);
+      const wantExt = on ? 0.06 : (z0 > 0.004 ? 0.0 : Math.min(1, 0.62 + motion * 4));
       state.ext += (wantExt - state.ext) * 0.22;
 
       for (let a = 0; a < 2; a++) {
         const side = a === 0 ? 1 : -1;          // sim local y sign
         const idx = 2 * m + a;
-        const wantStow = stowT[idx];
+        const wantStow = (z0 > 0.004) ? 1 : stowT[idx];
         state.stow[a] += (wantStow - state.stow[a]) * 0.3;
         const kk = Math.max(0, 1 - state.stow[a]);
         const slide = state.ext * maxExt * (1 - state.stow[a]);
@@ -295,9 +376,9 @@ export async function createStage({ canvas, wrap }) {
       }
     }
 
-    for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam', 'shadow']) {
-      inst[key].instanceMatrix.needsUpdate = true;
-    }
+          for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam', 'shadow', 'jet']) {
+        inst[key].instanceMatrix.needsUpdate = true;
+      }
     if (colorsDirty) {
       for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam']) {
         inst[key].instanceColor.needsUpdate = true;
@@ -309,7 +390,7 @@ export async function createStage({ canvas, wrap }) {
 
   function clearScene() {
     if (inst) {
-      for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam', 'shadow']) scene.remove(inst[key]);
+      for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam', 'shadow', 'jet']) scene.remove(inst[key]);
       inst = null;
     }
     for (const g of ghosts) scene.remove(g);
@@ -360,6 +441,7 @@ export async function createStage({ canvas, wrap }) {
       nose: mk(g.nose, big ? mats.armLod : mats.arm, 2 * n),
       seam: mk(g.seam, mats.seam, 2 * n),
       shadow: mk(g.shadow, mats.shadow, n),
+      jet: mk(geos.jet, mats.jet, n),
       _filled: 0,
       _dock: new Array(n).fill(null),
     };
