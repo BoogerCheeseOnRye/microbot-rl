@@ -60,7 +60,10 @@ one arm's axis hides/stows that arm in the viewer so dense blocks pack ball to b
 - **Viewer for massive swarms**: `web/stage.js` draws every part with six
   `InstancedMesh`es (ball, bulb, prism, nose, seam, shadow). Draw calls stay
   constant and frame cost grows linearly with n; one code path covers 4 modules
-  or thousands.
+  or thousands. Up to 128 modules arms hide from an exact 3D arm-vs-ball test;
+  for larger swarms a 3D spatial-hash proximity rule hides both arms whenever
+  any other ball centre is within the 2.618 x size maximum arm reach, keeping
+  the same no-intersection guarantee without a per-pair arm test.
 
 ## Brain-computer interface / swarm intent
 
