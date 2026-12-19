@@ -43,13 +43,30 @@ class EnvConfig:
     v_max_z: float = 0.12          # m/s vertical speed demand
 
     # --- magnets / docking --------------------------------------------------
-    magnet_force: float = 0.020    # N peak 3D pull towards the docked register (ball is ~1.5 g)
+    magnet_force: float = 0.010    # N peak 3D pull towards the docked register (ball is ~1.5 g;
+                                   # weak enough that it cannot drag a welded cluster
+                                   # across the floor, 3+ balls of friction beat it)
     mag_reach: float = 0.008       # m how far the 3D magnet field reaches
-    dock_tol: float = 0.0015       # m latch window in-plane; the weld freezes the measured
+    mag_drag: float = 0.020        # N s/m passive eddy-current braking of the pair's
+                                   # relative motion inside the magnet field
+    mag_soft: float = 0.0020       # m the pull turns into a spring inside this distance
+                                   # from the register, so a ball settles in the register
+                                   # instead of bouncing across a flat force field
+    dock_tol: float = 0.0002       # m latch window in-plane; the weld freezes the measured
                                    # pose (no snap), magnets close the last millimetres
-    dock_angle: float = 0.12       # rad (~7 deg) yaw window to latch
+    dock_angle: float = 0.004      # rad (~0.2 deg) yaw window to latch
     cling_reach: float = 0.020     # m, a module can haul itself up a neighbour inside this
-    dock_tol_z: float = 0.002     # m height window for a vertical (ball-on-ball) dock
+    dock_tol_z: float = 0.0006     # m height window for a vertical (ball-on-ball) dock
+    seat_tol: float = 0.0006       # m a free ball must sit within this of its own layer
+                                   # height before it can latch (no mid-air side welds)
+    loop_tol: float = 0.0015       # m sideways slack for a link that closes a loop of
+                                   # already-welded balls: the loop can carry a small bend
+    loop_angle: float = 0.030      # rad yaw slack for a loop-closing link (the welds
+                                   # around the loop each carry a small yaw error)
+    contact_tol: float = 0.0010    # m radial slack: a loop-closing link needs the balls
+                                   # seated against each other; the loop of earlier welds
+                                   # can hold them up to this far apart (a weld is frozen at
+                                   # the measured pose, so a closed loop keeps its slack)
     formed_rms_mm: float = 5.0     # rms slot error below which a full dock counts as formed
 
     # --- walking (microbot_rl/walk.py) --------------------------------------
