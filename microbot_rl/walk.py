@@ -12,6 +12,7 @@ vector the assembly task uses, so the two skills share an action space.
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import mujoco
@@ -81,6 +82,9 @@ class WalkEnv(MicroAssemblyEnv):
         self.steps = 0
         self.free_steps = 0
         self.episode_return = 0.0
+        self.thrust_state = np.zeros(self.n)
+        self.broken_links = 0
+        self.release_energy = 0.0
         self._obs_cache = None
         return self.obs()
 
@@ -96,16 +100,31 @@ class WalkEnv(MicroAssemblyEnv):
 
         # 2. thrusters: planar/yaw are velocity servos, vertical is real thrust
         #    (same plant as the assembly env: a_z = 0 is thrusters off, about
-        #    cfg.hover holds the weight, 1 climbs)
+        #    cfg.hover holds the weight, 1 climbs; rotor lag and one shared 3D
+        #    thrust budget)
         ctrl = np.stack(
             [a[:, 0] * cfg.v_max, a[:, 1] * cfg.v_max,
-             a[:, 2] * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
+             np.clip(a[:, 2], 0.0, 1.0) * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
         )
         vel = self.velocities()
         acc = np.clip((ctrl - vel) / cfg.servo_tau, -self.acc_limit, self.acc_limit)
         qfrc = self.dof_inertia * acc
-        qfrc[:, 2] = self.mass * cfg.thrust_acc * a[:, 2]
-        for cluster in self.clusters:      # docked shards cannot thrust
+        az = np.clip(a[:, 2], 0.0, 1.0)
+        if cfg.thrust_tau > 0.0:
+            alpha = 1.0 - math.exp(-self.dt_ctrl / cfg.thrust_tau)
+            self.thrust_state = self.thrust_state + (az - self.thrust_state) * alpha
+        else:
+            self.thrust_state = az.copy()
+        qfrc[:, 2] = self.mass * cfg.thrust_acc * self.thrust_state
+        plan_f = np.linalg.norm(qfrc[:, :2], axis=1)
+        tot_f = np.sqrt(plan_f ** 2 + qfrc[:, 2] ** 2)
+        budget = self.mass * cfg.thrust_acc
+        over = tot_f > budget
+        scale = np.ones(self.n)
+        scale[over] = budget[over] / tot_f[over]
+        qfrc[:, :2] *= scale[:, None]
+        qfrc[:, 2] *= scale
+        for cluster in self.clusters:      # docked modules cannot thrust
             qfrc[cluster.members] = 0.0
         self.data.qfrc_applied[self.dof_adr] = qfrc
 
@@ -124,7 +143,10 @@ class WalkEnv(MicroAssemblyEnv):
             n_pull = float(np.linalg.norm(pull))
             if n_pull < 1e-6:
                 continue
-            f = cfg.magnet_force * max(0.0, 1.0 - err / (0.8 * cfg.pitch))
+            e = float(np.linalg.norm(pull))
+            if e < 1e-9 or e > cfg.mag_reach:
+                continue
+            f = cfg.magnet_force * (1.0 - e / cfg.mag_reach) * min(1.0, e / cfg.mag_soft)
             u = pull / n_pull
             if i not in self.cluster_of:
                 self.data.xfrc_applied[self.body_ids[i], :2] -= f * u[:2]
@@ -134,6 +156,7 @@ class WalkEnv(MicroAssemblyEnv):
         # 4. integrate
         for _ in range(cfg.frame_skip):
             mujoco.mj_step(self.model, self.data)
+        self._enforce_weld_limits()
 
         # 5. latch anything that reached a register
         new_pairs = self._generic_docks()
@@ -144,7 +167,10 @@ class WalkEnv(MicroAssemblyEnv):
 
         self.steps += 1
         r = self._walk_reward(a, new_pairs)
-        done = self.steps >= cfg.max_steps or self.formed() or self.free_steps > 320
+        # finish the last step (all latches closed) before ending the episode
+        done = (self.steps >= cfg.max_steps
+                or (self.formed() and self._n_free() == 0)
+                or self.free_steps > 320)
         if done and self.formed():
             r = r + self.reward_cfg.terminal_bonus * self.reward_cfg.reward_scale
         self.episode_return += float(np.mean(r))
@@ -156,6 +182,8 @@ class WalkEnv(MicroAssemblyEnv):
             "welds": len(self.welded),
             "released": int(released),
             "lifted": int(np.sum(self.z > 0.5 * cfg.module_height)),
+            "broken": self.broken_links,
+            "release_J": round(self.release_energy, 4),
         }
         self._obs_cache = None
         return self.obs(), r.astype(np.float32), done, info
@@ -182,6 +210,7 @@ class WalkEnv(MicroAssemblyEnv):
             self._unweld(i)
             self._rebuild_clusters()
             self.rel_timer[i] = self.RELEASE_GRACE
+            self.release_energy += self.cfg.epm_energy
             n_rel += 1
         return n_rel
 
@@ -197,18 +226,25 @@ class WalkEnv(MicroAssemblyEnv):
         return True
 
     def _face_pairs(self) -> list[tuple[int, int, np.ndarray, float]]:
-        """Every pair whose separation is close to a lateral face-to-face register."""
+        """Every pair whose separation is close to a lateral face-to-face register.
+
+        Registers are in the module's own frame (±local x, ±local y), so a line
+        that starts with a small yaw still latches along its own axis.
+        """
         p = self.poses3()
+        pose = self.poses()
         pitch = self.cfg.pitch
         limit = 0.8 * pitch
-        # side faces only.  The shard's top face is a mating face in the assembly
+        # side faces only.  The module's top face is a mating face in the assembly
         # task, but in the crawl it has to stay passive: a traveller that latches
         # onto the body it is crossing parks there and the line never advances.
-        options = np.array(
-            [[pitch, 0, 0], [-pitch, 0, 0], [0, pitch, 0], [0, -pitch, 0]], dtype=float
-        )
         out: list[tuple[int, int, np.ndarray, float]] = []
         for i in range(self.n):
+            a = float(pose[i, 2])
+            c, s = math.cos(a), math.sin(a)
+            ux = np.array([pitch * c, pitch * s, 0.0])
+            uy = np.array([-pitch * s, pitch * c, 0.0])
+            options = np.array([ux, -ux, uy, -uy])
             for j in range(i + 1, self.n):
                 d = p[j] - p[i]
                 errs = np.linalg.norm(options - d[None, :], axis=1)
