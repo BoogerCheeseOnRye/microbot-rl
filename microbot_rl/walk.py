@@ -94,7 +94,9 @@ class WalkEnv(MicroAssemblyEnv):
         self.rel_timer = np.maximum(0, self.rel_timer - 1)
         released = self._apply_release(a[:, 4])
 
-        # 2. thrusters (velocity servos, with altitude hold on the vertical axis)
+        # 2. thrusters: planar/yaw are velocity servos, vertical is real thrust
+        #    (same plant as the assembly env: a_z = 0 is thrusters off, about
+        #    cfg.hover holds the weight, 1 climbs)
         ctrl = np.stack(
             [a[:, 0] * cfg.v_max, a[:, 1] * cfg.v_max,
              a[:, 2] * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
@@ -102,7 +104,7 @@ class WalkEnv(MicroAssemblyEnv):
         vel = self.velocities()
         acc = np.clip((ctrl - vel) / cfg.servo_tau, -self.acc_limit, self.acc_limit)
         qfrc = self.dof_inertia * acc
-        qfrc[:, 2] += self.mass * 9.81
+        qfrc[:, 2] = self.mass * cfg.thrust_acc * a[:, 2]
         for cluster in self.clusters:      # docked shards cannot thrust
             qfrc[cluster.members] = 0.0
         self.data.qfrc_applied[self.dof_adr] = qfrc
