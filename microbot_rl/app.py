@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +48,19 @@ TASKS = [
 ]
 
 
+def _checkpoint_path(rel: str) -> Path | None:
+    """Resolve a checkpoint, stitching ``<name>.part-*`` blobs if it is stored in parts."""
+    path = ROOT / rel
+    if path.exists():
+        return path
+    parts = sorted(path.parent.glob(path.name + ".part-*"))
+    if not parts:
+        return None
+    tmp = Path(tempfile.mkdtemp()) / path.name
+    tmp.write_bytes(b"".join(p.read_bytes() for p in parts))
+    return tmp
+
+
 def _env_and_policy(task: dict):
     if task.get("env") == "walk":
         from .gait import env_and_gait
@@ -57,9 +71,7 @@ def _env_and_policy(task: dict):
     # shape on both probe seeds.  Missing file, missing torch or a shape mismatch
     # also fall back to the scripted assembler, so the demo never shows a broken
     # rollout.
-    ckpt = ROOT / task["ckpt"] if task.get("ckpt") else None
-    if ckpt is not None and not ckpt.exists():
-        ckpt = None
+    ckpt = _checkpoint_path(task["ckpt"]) if task.get("ckpt") else None
     env = make_env(task["shape"], seed=0, max_steps=task["steps"])
     if ckpt is not None:
         try:
