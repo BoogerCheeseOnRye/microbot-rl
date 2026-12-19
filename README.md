@@ -16,15 +16,24 @@ every other shard, it thrusts on all three axes, and it docks on six lattice fac
 
 ## The module
 
-The art is the film's microbot: a ball in the middle with a tapered octagonal arm on
-two opposite sides, 2.4:1 length to width, ball diameter 12.6 mm, arm tips at
-14.6 mm, with a collar where each arm meets the ball.
+The art follows the film's microbot and the printed model at
+https://makerworld.com/en/models/64069-big-hero-6-hiro-s-bot-with-happy-angry-faces:
+a plain ball in the middle, then on each side a rounded bulb seated in the ball
+carrying a tapered octagonal prism with a rounded nose. The bot is 2.4:1 length to
+width: ball diameter 12.6 mm, bulb 9 mm across, taper 9.6 mm across corners at its
+base and 3.7 mm at the nose, arm tips at 14.8 mm. Everything stays inside the
+30 mm x 12.6 mm collision cell.
 
 The ball is a **joint**. The two arms are separate parts hung on it: each swivels
 about the ball in two axes, yaw plus or minus 26 degrees and pitch plus or minus 14
-degrees at full travel, and slides up to 3 mm out of its socket while the collar
-keeps it attached. A latched arm retracts and locks, a free arm sits open. The
-collision body stays one cell, so articulation can never make two bots clip.
+degrees at full travel, and slides up to 3 mm out of its socket while the bulb
+stays engaged in the ball, so it can move apart without detaching. A latched arm
+retracts and locks, a free arm sits open. The collision body stays one cell, so
+articulation can never make two bots clip.
+
+Each docked group gets one face, like the printed heads: the lead bot of the group
+wears a round yellow happy or red angry face disc on top of its ball. Single bots
+stay plain black.
 
 ## Tasks
 
