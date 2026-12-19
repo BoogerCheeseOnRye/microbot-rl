@@ -1,80 +1,99 @@
 """Configuration for the microbot self-assembly environment and PPO training.
 
-A module is a 12.6 mm ball cell with three axes of thrust plus yaw (4 DOF).  The
-central sphere is the connector: two modules dock when their balls touch, so the
-lattice pitch in x, y and z is the ball diameter (12.6 mm).  Balls are solid
-against the floor and against every other ball; up to six neighbours (plus and
-minus x, y, z) can latch.  Keep this file as the single source of truth for the
-sim -> CAD/PCB handover: every mechanical number the sim assumes lives here.
+Build baseline: 25 mm ball cell, ~12.3 g, 196 mN thrust budget (1.6 g), four
+ducted fans, 1S LiPo, EPM (electropermanent magnet) latches, fold-flat arms.
+This replaces the first 12.6 mm / 1.5 g / 45 mN flying draft, which could not
+fit thrusters, battery, magnets and arms in a 1.05 cm^3 ball (see
+design/MODULE_SPEC.md for the measured limits and the prototype gates).
+
+A module is a 25 mm ball cell with three axes of thrust plus yaw (4 DOF).  The
+central sphere is the connector: two modules dock when their ball faces touch,
+so the lattice pitch in x, y and z is the ball diameter (25 mm).  Balls are
+solid against the floor and against every other ball; up to six neighbours
+(plus and minus x, y, z) can latch.  Keep this file as the single source of
+truth for the sim -> CAD/PCB handover: every mechanical number the sim assumes
+lives here.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 
 
 @dataclass
 class EnvConfig:
     # --- geometry -----------------------------------------------------------
     shape: str = "block6"          # lattice target, see microbot_rl/lattice.py
-    module_size: float = 0.0126    # 12.6 mm ball cell (metres): the sphere is the connector
-    module_height: float = 0.0126  # ball diameter: a module is one ball tall and wide
-    thrust_acc: float = 20.0       # m/s^2 of lift at full vertical command (0 = thrusters off)
-    pitch: float = 0.0126          # centre-to-centre spacing when two balls touch
-    module_density: float = 1400.0  # kg/m^3 -> ~1.5 g 12.6 mm ball (the arms are visual)
+    module_size: float = 0.025     # 25 mm ball cell (metres): the sphere is the connector
+    module_height: float = 0.025   # ball diameter: a module is one ball tall and wide
+    pitch: float = 0.025           # centre-to-centre spacing when two balls touch
+    module_density: float = 1500.0  # kg/m^3 -> ~12.3 g 25 mm ball (arms are visual)
+
+    # --- thrust / actuation -------------------------------------------------
+    thrust_acc: float = 16.0       # m/s^2 of lift at full vertical command (~196 mN, 1.6 g)
+    acc_max: float = 6.0           # m/s^2 planar acceleration authority (~74 mN)
+    acc_max_z: float = 16.0        # m/s^2 vertical authority (same as thrust_acc; kept for API)
+    alpha_max: float = 150.0       # rad/s^2 angular authority (folded arms, ~0.13 mN m needed)
+    servo_tau: float = 0.02        # s, planar/yaw velocity servo time constant
+    thrust_tau: float = 0.04       # s, first-order rotor spin-up/down time constant
+    v_max: float = 0.10            # m/s planar demand
+    yaw_max: float = 3.0           # rad/s
+    v_max_z: float = 0.08          # m/s vertical speed demand
 
     # --- physics ------------------------------------------------------------
     dt: float = 1.0 / 240.0        # 240 Hz MuJoCo step
     frame_skip: int = 2            # 120 Hz control -- one frame per control tick
     max_steps: int = 400           # 4 s episodes
-    # velocity servo, expressed as an acceleration demand scaled by each DOF's
-    # own inertia -- this is what keeps the tiny yaw inertia stable at 5 ms dt
-    servo_tau: float = 0.02        # s, servo time constant (dt/tau = 0.25)
-    acc_max: float = 20.0          # m/s^2 planar acceleration authority
-    acc_max_z: float = 25.0        # m/s^2 vertical authority, over and above 1 g
-    alpha_max: float = 800.0       # rad/s^2 angular authority (must beat friction torque)
-    floor_friction: float = 0.20   # sliding friction, low enough that thrusters win
-    bond_friction: float = 0.05    # shard-on-shard: smooth shells, so a jam can slide out
+    floor_friction: float = 0.20   # sliding friction of the floor
+    bond_friction: float = 0.08    # smooth shell graze; keyed pole pads grip only in the funnel
     docked_servo_scale: float = 1.0  # welded clusters crowd-surf on a shared command
 
-    # --- action limits ------------------------------------------------------
-    v_max: float = 0.12            # m/s planar demand (floor friction eats ~40%)
-    yaw_max: float = 5.0           # rad/s; high enough that the servo beats friction torque
-    v_max_z: float = 0.12          # m/s vertical speed demand
-
     # --- magnets / docking --------------------------------------------------
-    magnet_force: float = 0.010    # N peak 3D pull towards the docked register (ball is ~1.5 g;
-                                   # weak enough that it cannot drag a welded cluster
-                                   # across the floor, 3+ balls of friction beat it)
-    mag_reach: float = 0.008       # m how far the 3D magnet field reaches
-    mag_drag: float = 0.020        # N s/m passive eddy-current braking of the pair's
-                                   # relative motion inside the magnet field
-    mag_soft: float = 0.0020       # m the pull turns into a spring inside this distance
-                                   # from the register, so a ball settles in the register
-                                   # instead of bouncing across a flat force field
-    dock_tol: float = 0.0002       # m latch window in-plane; the weld freezes the measured
-                                   # pose (no snap), magnets close the last millimetres
-    dock_angle: float = 0.004      # rad (~0.2 deg) yaw window to latch
-    cling_reach: float = 0.020     # m, a module can haul itself up a neighbour inside this
-    dock_tol_z: float = 0.0006     # m height window for a vertical (ball-on-ball) dock
-    seat_tol: float = 0.0006       # m a free ball must sit within this of its own layer
-                                   # height before it can latch (no mid-air side welds)
-    loop_tol: float = 0.0015       # m sideways slack for a link that closes a loop of
-                                   # already-welded balls: the loop can carry a small bend
-    loop_angle: float = 0.030      # rad yaw slack for a loop-closing link (the welds
-                                   # around the loop each carry a small yaw error)
-    contact_tol: float = 0.0010    # m radial slack: a loop-closing link needs the balls
-                                   # seated against each other; the loop of earlier welds
-                                   # can hold them up to this far apart (a weld is frozen at
-                                   # the measured pose, so a closed loop keeps its slack)
+    # Capture field: a permanent magnet behind each face.  Its pull is strong
+    # enough to take a free ball the last millimetre, and decays to zero at
+    # mag_reach (4 mm); it is too weak to drag a 2-ball cluster across the floor.
+    magnet_force: float = 0.060    # N peak capture pull at mag_soft from the register
+    mag_reach: float = 0.004       # m capture field decays to zero at this distance
+    mag_soft: float = 0.0015       # m peak pull distance; inside it the pull is a spring
+    mag_drag: float = 0.010        # N s/m passive eddy-current braking of relative motion
+
+    # Chamfered lead-in funnel + keyed pole pads.  The funnel captures a pair
+    # inside capture_tol / capture_angle: keyed magnets pull it in and turn it
+    # to register.  The EPM latch fires only when the pair is seated inside the
+    # tighter dock_tol / dock_angle, so a weld freezes a seated pose instead of
+    # locking at the edge of the funnel.
+    capture_tol: float = 0.0010    # m funnel capture radius (magnet/key starts)
+    capture_angle: float = 0.070   # rad (~4 deg) funnel capture yaw
+    dock_tol: float = 0.0004       # m latch seat window in-plane
+    dock_angle: float = 0.012      # rad (~0.7 deg) latch seat yaw
+    dock_tol_z: float = 0.0010     # m height window for a vertical dock
+    seat_tol: float = 0.0008       # m a free ball must sit within this of its layer
+    loop_tol: float = 0.0020       # m sideways slack for a loop-closing link
+    loop_angle: float = 0.040      # rad yaw slack for a loop-closing link
+    contact_tol: float = 0.0016    # m radial slack (small gap) for a loop-closing link
     formed_rms_mm: float = 5.0     # rms slot error below which a full dock counts as formed
+    key_torque: float = 0.0003     # N m keyed-magnet yaw torque at the funnel edge
+    key_damp: float = 5e-5         # N m s/rad yaw damping inside the funnel (explicit, stable)
+
+    # EPM latch hold limits (one face).  MuJoCo welds are rigid; the sim breaks a
+    # weld when its constraint load exceeds these limits, so cluster carry uses
+    # the force the latch can really hold (~1.0 N tension, 0.4 N shear at mu 0.4).
+    latch_hold: float = 1.0        # N total force a latched face can carry
+    latch_shear: float = 0.4       # N shear a latched face can carry (reported spec)
+    latch_torque: float = 0.008    # N m bending/peel load a latched face can carry
+    epm_pulse: float = 0.030       # s current pulse that releases one latch
+    epm_energy: float = 0.080      # J per release pulse
+
+    # --- sensing ------------------------------------------------------------
+    obs_noise_mm: float = 0.15     # m -> 0.15 mm position noise (external tracking lab)
+    obs_noise_yaw: float = 0.0035  # rad -> 0.2 deg heading noise
 
     # --- walking (microbot_rl/walk.py) --------------------------------------
-    walk_goal: float = 0.06        # m, centroid has to travel this far (~5 ball pitches)
+    walk_goal: float = 0.080       # m, centroid has to travel this far (~3 ball pitches)
     walk_max_free: int = 1         # latch controller releases one module at a time
 
     # --- episode / observations ----------------------------------------------
-    spawn_radius: float = 0.06     # m, modules start on a ring around the shape (grows with n)
+    spawn_radius: float = 0.080    # m, modules start on a ring around the shape (grows with n)
     obs_neighbours: int = 7        # K nearest modules in every observation: fixed size for any n
 
     # --- output -------------------------------------------------------------
@@ -83,7 +102,7 @@ class EnvConfig:
 
     @property
     def hover(self) -> float:
-        """Vertical command that just holds the shard up; anything less sinks."""
+        """Vertical command that just holds the module up; anything less sinks."""
         return 9.81 / self.thrust_acc
 
     def to_dict(self) -> dict:
