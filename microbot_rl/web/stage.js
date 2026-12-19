@@ -1,11 +1,22 @@
 /**
  * three.js stage for the swarm.
  *
- * Owns the scene, the microbot mesh and playback of a rollout (`scene.json`
+ * Owns the scene, the microbot art and playback of a rollout (`scene.json`
  * written by microbot_rl.render.export_scene).  The page around it only calls
  * setScene / play / pause / seek, so the UI has no three.js in it at all.
  *
  * Sim frame: x, y planar with yaw about +z. Here: X = sim x, Z = -sim y, Y up.
+ *
+ * The microbot is a central ball (the connector; its diameter IS the lattice
+ * pitch, 12.6 mm) with two arms on opposite sides of the ball along local +-Y
+ * (three.js local +-Z), i.e. at 90 degrees to the +-X docking faces.  Each arm
+ * is a bulb seated in the ball, a tapered octagonal prism 50% longer than the
+ * old shard arm, and a rounded nose.  The mesh proportions match render.py.
+ *
+ * Swarm scale: every part is drawn with six InstancedMeshes (ball, bulb,
+ * prism, nose, seam, shadow) plus a small pool of face discs, so the draw call
+ * count is constant and the frame cost grows linearly with the number of
+ * modules -- one code path for 4 modules or 4000.
  */
 
 let THREE = null;
@@ -15,9 +26,9 @@ export async function createStage({ canvas, wrap }) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x07090d);
-  scene.fog = new THREE.Fog(0x07090d, 0.9, 2.4);
+  scene.fog = new THREE.Fog(0x07090d, 0.09, 0.6);
 
-  const camera = new THREE.PerspectiveCamera(38, 1, 0.01, 8);
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.004, 12);
 
   // No GPU on the hosts this runs on: MSAA off, slightly sub-native buffer.
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -35,26 +46,20 @@ export async function createStage({ canvas, wrap }) {
   rim.position.set(-0.3, 0.2, -0.28);
   scene.add(rim);
 
+  // ground and grid are rebuilt per scene: one grid cell = one ball pitch
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.6, 1.6),
+    new THREE.PlaneGeometry(1, 1),
     new THREE.MeshStandardMaterial({ color: 0x0f1621, roughness: 0.92, metalness: 0.04 })
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.position.y = -0.0005;
+  ground.position.y = -0.0002;
   scene.add(ground);
+  let grid = null;
 
-  const grid = new THREE.GridHelper(1.2, 48, 0x2a3b4f, 0x18222e);
-  grid.material.transparent = true;
-  grid.material.opacity = 0.75;
-  scene.add(grid);
-
-  // ---- shared geometry, built once -----------------------------------------
-  // The printed reference model (MakerWorld 64069) and the film still agree on
-  // the parts: a plain ball in the middle, and on each side a rounded bulb
-  // seated in the ball, carrying an octagonal taper that ends in a rounded nose.
-  // Built inside the 30 mm x 12.6 mm collision cell, so two bots can never clip.
+  // ---- shared geometry, built once per module size --------------------------
   let geos = null;
   let mats = null;
+  let geoSize = 0;
 
   // The lead bot of a docked group wears a face disc on the ball, like the
   // printed heads: a yellow happy face or a red angry one.  Drawn on a canvas
@@ -146,8 +151,7 @@ export async function createStage({ canvas, wrap }) {
   }
 
   // A flat disc mapped onto a ball of radius ballR, so the face hugs the sphere.
-  // Sits 5% proud of the ball, like the glued-in face insert on the printed head;
-  // the offset also keeps it well clear of the ball in the depth buffer.
+  // Sits 5% proud of the ball, like the glued-in face insert on the printed head.
   function faceGeometry(ballR, rFace) {
     const g = new THREE.CircleGeometry(rFace, 44);
     g.rotateX(-Math.PI / 2);
@@ -162,110 +166,94 @@ export async function createStage({ canvas, wrap }) {
     return g;
   }
 
+  // All lengths are fractions of the ball diameter `size` (= lattice pitch,
+  // 12.6 mm).  The arm axis is local +-Z here, which is sim local +-Y.
   function buildGeometry(size) {
-    const BALL_R = size * 0.21;        // ball Ø 12.6 mm, the module thickness
-    const BULB_R = size * 0.150;       // rounded arm base, Ø 9 mm
-    const BULB_X = size * 0.215;       // bulb seat: sunk into the ball socket
-    const ROOT_X = size * 0.270;       // octagonal taper starts here
-    const TIP_X = size * 0.455;        // ...and ends in the rounded nose
-    const R0 = size * 0.160;           // taper half-width at the base (corner)
-    const R1 = size * 0.062;           // taper half-width at the tip (corner)
-    const P_LEN = TIP_X - ROOT_X;
-    const SEAM_X = ROOT_X - size * 0.028;
+    const BALL_R = size * 0.500;        // ball radius = half the ball diameter
+    const BULB_R = size * 0.357;        // rounded arm base (4.5 mm)
+    const BULB_OFF = size * 0.512;      // bulb centre (6.45 mm from centre)
+    const ROOT_OFF = size * 0.643;      // octagonal taper root (8.1 mm)
+    const TIP_OFF = size * 1.732;       // nose centre / arm tip (21.83 mm: 1.5x)
+    const R0 = size * 0.381;            // taper half-width at root, corner
+    const R1 = size * 0.148;            // taper half-width at tip, corner
+    const P_LEN = (TIP_OFF - ROOT_OFF) / 0.5;   // taper runs root -> tip
+    const SEAM_R = size * 0.355;        // latch seam ring
+    const SEAM_OFF = size * 0.576;
 
-    // thin ring on the bulb just behind the taper: the latch seam
-    const seam = new THREE.TorusGeometry(size * 0.149, size * 0.0038, 6, 44);
-    seam.rotateY(Math.PI / 2);
+    // the prism mesh spans root..tip: its narrow end is at +Z
+    const prism = new THREE.CylinderGeometry(R1, R0, TIP_OFF - ROOT_OFF, 8, 1, false, Math.PI / 8);
+    prism.rotateX(Math.PI / 2);
+    prism.translate(0, 0, (ROOT_OFF + TIP_OFF) / 2);
+
+    // torus lies in the XY plane with its axis along Z: ready for the arm axis
+    const seam = new THREE.TorusGeometry(SEAM_R, size * 0.0095, 6, 44);
+
+    // nose is a slightly flattened sphere (old art: nose.scale.x = 0.62)
+    const nose = new THREE.SphereGeometry(R1, 12, 8);
+    nose.scale(1, 1, 0.62);
 
     geos = {
       ball: new THREE.SphereGeometry(BALL_R, 28, 18),
       bulb: new THREE.SphereGeometry(BULB_R, 20, 14),
-      prism: new THREE.CylinderGeometry(R1, R0, P_LEN, 8, 1, false, Math.PI / 8),
-      nose: new THREE.SphereGeometry(R1, 12, 8),
+      prism,
+      nose,
       seam,
       face: faceGeometry(BALL_R, BALL_R * 0.68),
       slot: new THREE.SphereGeometry(BALL_R * 0.94, 10, 8),
-      // soft contact shadow so a resting bot reads as planted, not hovering
-      shadow: new THREE.CircleGeometry(BALL_R * 1.45, 18),
-      BALL_R, BULB_X, ROOT_X, TIP_X, P_LEN, SEAM_X,
+      shadow: (() => {
+        const g = new THREE.CircleGeometry(BALL_R * 1.45, 18);
+        g.rotateX(-Math.PI / 2);
+        return g;
+      })(),
+      // low-detail variants for massive swarms (n > 64): ~5x fewer vertices
+      lod: {
+        ball: new THREE.SphereGeometry(BALL_R, 10, 6),
+        bulb: new THREE.SphereGeometry(BULB_R, 8, 6),
+        nose: (() => {
+          const g = new THREE.SphereGeometry(R1, 6, 4);
+          g.scale(1, 1, 0.62);
+          return g;
+        })(),
+        seam: new THREE.TorusGeometry(SEAM_R, size * 0.0095, 3, 12),
+        shadow: (() => {
+          const g = new THREE.CircleGeometry(BALL_R * 1.45, 8);
+          g.rotateX(-Math.PI / 2);
+          return g;
+        })(),
+      },
+      BALL_R, BULB_OFF, ROOT_OFF, TIP_OFF, SEAM_OFF,
     };
 
-    // matte black, the way the bots read on screen
+    // Instance colours multiply a white base colour, so the docked tint can
+    // vary per module without a second material or draw call.
     mats = {
-      // Phong, not PBR: with no GPU the standard material's per-pixel BRDF is the
-      // single most expensive thing in the scene, and matte black bots do not need it
-      shell: new THREE.MeshPhongMaterial({ color: 0x0a0b0e, specular: 0x2a3a4a, shininess: 22 }),
-      shellDocked: new THREE.MeshPhongMaterial({ color: 0x111620, specular: 0x3c5566, shininess: 30 }),
-      arm: new THREE.MeshPhongMaterial({ color: 0x0b0d11, specular: 0x33475a, shininess: 26 }),
-      armDocked: new THREE.MeshPhongMaterial({ color: 0x131a24, specular: 0x4a6a80, shininess: 34 }),
-      prism: new THREE.MeshPhongMaterial({ color: 0x0b0d11, specular: 0x33475a, shininess: 26, flatShading: true }),
-      prismDocked: new THREE.MeshPhongMaterial({ color: 0x131a24, specular: 0x4a6a80, shininess: 34, flatShading: true }),
-      seamFree: new THREE.MeshBasicMaterial({ color: 0x0e2730 }),
-      seamDocked: new THREE.MeshBasicMaterial({ color: 0x4fd8f0 }),
+      shell: new THREE.MeshPhongMaterial({ color: 0xffffff, specular: 0x2a3a4a, shininess: 22 }),
+      arm: new THREE.MeshPhongMaterial({ color: 0xffffff, specular: 0x33475a, shininess: 26 }),
+      prism: new THREE.MeshPhongMaterial({ color: 0xffffff, specular: 0x33475a, shininess: 26, flatShading: true }),
+      seam: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      slot: new THREE.MeshBasicMaterial({ color: 0x33465c, wireframe: true, transparent: true, opacity: 0.14 }),
+      shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.38, depthWrite: false }),
       faceHappy: new THREE.MeshBasicMaterial({ map: faceTexture('happy'), toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
       faceAngry: new THREE.MeshBasicMaterial({ map: faceTexture('angry'), toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-      slot: new THREE.MeshBasicMaterial({ color: 0x33465c, wireframe: true, transparent: true, opacity: 0.14 }),
-      shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthWrite: false }),
+      // cheap diffuse shading for swarms: software rasteriser spends most of its
+      // time per shaded pixel, Lambert has no specular lobe to evaluate
+      shellLod: new THREE.MeshLambertMaterial({ color: 0xffffff }),
+      armLod: new THREE.MeshLambertMaterial({ color: 0xffffff }),
+      prismLod: new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }),
     };
-  }
-
-  // The ball is the module's joint.  Each arm (bulb + octagonal taper + nose) is
-  // a separate part hung on that joint: it swivels about the ball in two axes
-  // and can slide out along its own axis, but never detaches — there are two
-  // nested groups per arm, `joint` (rotation, pivot at the ball centre) and
-  // `arm` (the axial slide).
-  function buildBot() {
-    const group = new THREE.Group();
-    const ball = new THREE.Mesh(geos.ball, mats.shell);
-    group.add(ball);
-    const shadow = new THREE.Mesh(geos.shadow, mats.shadow);
-    shadow.rotation.x = -Math.PI / 2;
-    group.add(shadow);
-    const face = new THREE.Mesh(geos.face, mats.faceHappy);
-    face.visible = false;
-    group.add(face);
-
-    const arms = [];
-    for (const side of [-1, 1]) {
-      const joint = new THREE.Group();      // ball joint, at the centre of the ball
-      group.add(joint);
-      const arm = new THREE.Group();        // the part, free to slide along +-X
-      joint.add(arm);
-
-      // rounded bulb seated against the ball, then the octagonal taper
-      const bulb = new THREE.Mesh(geos.bulb, mats.arm);
-      bulb.position.x = side * geos.BULB_X;
-      arm.add(bulb);
-
-      // +Y of the cylinder is its narrow end, so rotating it onto +-X points the
-      // taper outwards on both sides of the ball
-      const prism = new THREE.Mesh(geos.prism, mats.prism);
-      prism.rotation.z = -side * Math.PI / 2;
-      prism.position.x = side * (geos.ROOT_X + geos.P_LEN / 2);
-      arm.add(prism);
-
-      const nose = new THREE.Mesh(geos.nose, mats.arm);
-      nose.position.x = side * geos.TIP_X;
-      nose.scale.x = 0.62;
-      arm.add(nose);
-
-      const seam = new THREE.Mesh(geos.seam, mats.seamFree);
-      seam.position.x = side * geos.SEAM_X;
-      arm.add(seam);
-
-      arms.push({ joint, arm, side, bulb, prism, nose, seam });
-    }
-    return { group, ball, arms, shadow, face };
+    geoSize = size;
   }
 
   // ---- state ---------------------------------------------------------------
   let data = null;
-  let size = 0.03;
-  let height = 0.0126;   // the shard is a flat plate: it rests this high, not size/2
+  let size = 0.0126;
+  let height = 0.0126;
+  let pitch = 0.0126;
   let fps = 120;
-  let modules = [];
+  let modules = [];        // per-module { ext, stow:[+, -] }
+  let inst = null;         // the six InstancedMeshes
   let ghosts = [];
-  let armState = [];      // per-module {ext} smoothed so the arms do not twitch
+  let faces = [];          // face disc pool
   let index = 0;
   let t = 0;
   let playing = false;
@@ -283,18 +271,51 @@ export async function createStage({ canvas, wrap }) {
     onState: null,
   };
 
+  // right-handed rotation about +Y, column-major 4x4, with per-axis scale
+  function writeTRS(a, o, c, s, tx, ty, tz, sx, sy, sz) {
+    a[o] = c * sx; a[o + 1] = 0; a[o + 2] = -s * sx; a[o + 3] = 0;
+    a[o + 4] = 0; a[o + 5] = sy; a[o + 6] = 0; a[o + 7] = 0;
+    a[o + 8] = s * sz; a[o + 9] = 0; a[o + 10] = c * sz; a[o + 11] = 0;
+    a[o + 12] = tx; a[o + 13] = ty; a[o + 14] = tz; a[o + 15] = 1;
+  }
+
+  const COL = {
+    ballFree: new THREE.Color(0x0a0b0e), ballDocked: new THREE.Color(0x111620),
+    armFree: new THREE.Color(0x0b0d11), armDocked: new THREE.Color(0x131a24),
+    seamFree: new THREE.Color(0x0e2730), seamDocked: new THREE.Color(0x4fd8f0),
+  };
+
   function setFrame(i) {
     if (!data) return;
     const last = data.frames.length - 1;
     const k = Math.max(0, Math.min(last, i));
     index = k;
     const f = data.frames[k];
+    const n = f.m.length;
     const latched = new Set();
     for (const [a, b] of f.w) { latched.add(a); latched.add(b); }
 
+    // stow targets: an arm stows when a latched neighbour sits along that arm's
+    // axis (+-local Y), so arms never pass through a docked neighbour's ball
+    const stowT = new Float32Array(2 * n);
+    for (const [a, b] of f.w) {
+      const pa = f.m[a], pb = f.m[b], za = f.z ? f.z[a] : 0, zb = f.z ? f.z[b] : 0;
+      for (const [u, v] of [[a, b], [b, a]]) {
+        const pu = f.m[u], pv = f.m[v];
+        const zu = f.z ? f.z[u] : 0, zv = f.z ? f.z[v] : 0;
+        const dx = pv[0] - pu[0], dy = pv[1] - pu[1], dz = zv - zu;
+        const cy = Math.cos(pu[2]), sy = Math.sin(pu[2]);
+        const lx = cy * dx + sy * dy;
+        const ly = -sy * dx + cy * dy;
+        if (Math.abs(lx) < 0.35 * size && Math.abs(dz) < 0.35 * size
+            && Math.abs(Math.abs(ly) - pitch) < 0.35 * size) {
+          stowT[2 * u + (ly > 0 ? 0 : 1)] = 1;
+        }
+      }
+    }
+
     // each docked group gets one face on its lead bot: the end of the chain with
-    // the highest index.  The first group wears the yellow happy face, a second
-    // group the red angry one; single bots stay plain black.
+    // the highest index.  First group yellow happy, second group red angry.
     const adj = new Map();
     for (const [a, b] of f.w) {
       if (!adj.has(a)) adj.set(a, []);
@@ -302,7 +323,7 @@ export async function createStage({ canvas, wrap }) {
       adj.get(a).push(b);
       adj.get(b).push(a);
     }
-    const faces = new Map();
+    const facesFor = new Map();
     const seen = new Set();
     let groupNo = 0;
     for (const start of [...adj.keys()].sort((a, b) => a - b)) {
@@ -317,55 +338,122 @@ export async function createStage({ canvas, wrap }) {
         for (const y of adj.get(x)) stack.push(y);
       }
       const ends = comp.filter((x) => adj.get(x).length === 1);
-      faces.set(Math.max(...(ends.length ? ends : comp)), groupNo % 2);
+      facesFor.set(Math.max(...(ends.length ? ends : comp)), groupNo % 2);
       groupNo++;
     }
 
-    for (let m = 0; m < modules.length; m++) {
+    const prev = data.frames[Math.max(0, k - 1)];
+    const ballArr = inst.ball.instanceMatrix.array;
+    const bulbArr = inst.bulb.instanceMatrix.array;
+    const prismArr = inst.prism.instanceMatrix.array;
+    const noseArr = inst.nose.instanceMatrix.array;
+    const seamArr = inst.seam.instanceMatrix.array;
+    const shArr = inst.shadow.instanceMatrix.array;
+    let colorsDirty = false;
+    let firstFill = inst._filled !== n;
+    if (firstFill) {
+      // colour buffers must exist before the first setColorAt
+      inst.ball.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * n), 3);
+      for (const key of ['bulb', 'prism', 'nose', 'seam']) {
+        inst[key].instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(3 * 2 * n), 3);
+      }
+      inst._filled = n;
+    }
+
+    const maxExt = size * 0.238;      // 3 mm slide on a 12.6 mm ball
+
+    for (let m = 0; m < n; m++) {
       const p = f.m[m];
       const z0 = f.z ? f.z[m] : 0;
-      modules[m].group.position.set(p[0], z0 + height / 2, -p[1]);
-      modules[m].group.rotation.y = p[2];
-      // the shadow stays on the floor and fades with altitude: that is the cue that
-      // says "this bot is on the ground" rather than hanging in space
-      const sh = modules[m].shadow;
-      sh.position.set(0, -z0 - height / 2 + 0.0006, 0);
-      const lift = Math.max(0, z0);
-      sh.scale.setScalar(1 + lift * 14);
-      sh.material.opacity = Math.max(0.05, 0.42 - lift * 3.2);
-      const on = latched.has(m);
-      const bot = modules[m];
-      bot.ball.material = on ? mats.shellDocked : mats.shell;
-      for (const arm of bot.arms) {
-        arm.bulb.material = on ? mats.armDocked : mats.arm;
-        arm.nose.material = on ? mats.armDocked : mats.arm;
-        arm.prism.material = on ? mats.prismDocked : mats.prism;
-        arm.seam.material = on ? mats.seamDocked : mats.seamFree;
-      }
-      const faceKind = faces.get(m);
-      bot.face.visible = faceKind !== undefined;
-      if (faceKind !== undefined) bot.face.material = faceKind === 0 ? mats.faceHappy : mats.faceAngry;
+      const cy = Math.cos(p[2]), sy = Math.sin(p[2]);
+      const cx = p[0], cz = -p[1];
+      const yy = z0 + height / 2;
 
-      // articulation: the arms ride the ball.  Moving shards swing their arms out
-      // and lift them apart; a latched shard pulls them in tight and locks.
-      const prev = data.frames[Math.max(0, k - 1)];
+      // ball (the connector)
+      writeTRS(ballArr, m * 16, cy, sy, cx, yy, cz, 1, 1, 1);
+
+      // shadow stays on the floor and grows with altitude
+      const lift = Math.max(0, z0);
+      const sc = 1 + lift * 10;
+      writeTRS(shArr, m * 16, 1, 0, cx, 0.0005, cz, sc, 1, sc);
+
+      const on = latched.has(m);
+      const changed = firstFill || inst._dock[m] !== on;
+      if (changed) inst._dock[m] = on;
+      if (changed) {
+        colorsDirty = true;
+        inst.ball.setColorAt(m, on ? COL.ballDocked : COL.ballFree);
+        for (let a = 0; a < 2; a++) {
+          const idx = 2 * m + a;
+          const armCol = on ? COL.armDocked : COL.armFree;
+          const seamCol = on ? COL.seamDocked : COL.seamFree;
+          inst.bulb.setColorAt(idx, armCol);
+          inst.prism.setColorAt(idx, armCol);
+          inst.nose.setColorAt(idx, armCol);
+          inst.seam.setColorAt(idx, seamCol);
+        }
+      }
+
+      const faceKind = facesFor.get(m);
+      if (faceKind !== undefined && inst._faceSlot !== undefined) {
+        // faces are placed after the loop into the pool
+      }
+      const state = modules[m];
+      if (!state) continue;
+
+      // articulation: a moving free bot slides its arms out; a docked one pulls
+      // them in, and a docked arm at a neighbour's axis stows away completely
       const vx = (p[0] - prev.m[m][0]) * fps;
       const vy = (p[1] - prev.m[m][1]) * fps;
       const vz = (z0 - (prev.z ? prev.z[m] : 0)) * fps;
       const motion = Math.hypot(vx, vy) + Math.abs(vz);
-      // a latched arm is locked down; a free one sits open, so you can see the ball
-      // is a joint and the tapers are parts that ride it
-      const want = on ? 0.06 : Math.min(1, 0.62 + motion * 4);
-      const state = armState[m];
-      state.ext += (want - state.ext) * 0.22;
+      const wantExt = on ? 0.06 : Math.min(1, 0.62 + motion * 4);
+      state.ext += (wantExt - state.ext) * 0.22;
 
-      const maxExt = size * 0.10;               // 3 mm of slide on a 30 mm module
-      const swing = state.ext * 0.46;           // ~26 degrees at full extension
-      const phase = k * 0.09 + m * 1.7;
-      for (const a of bot.arms) {
-        a.arm.position.x = a.side * state.ext * maxExt;
-        a.joint.rotation.z = a.side * swing * Math.sin(phase + (a.side > 0 ? 0 : Math.PI));
-        a.joint.rotation.y = -a.side * swing * 0.55 * Math.cos(phase * 0.8);
+      for (let a = 0; a < 2; a++) {
+        const side = a === 0 ? 1 : -1;          // sim local y sign
+        const idx = 2 * m + a;
+        const wantStow = stowT[idx];
+        state.stow[a] += (wantStow - state.stow[a]) * 0.3;
+        const kk = Math.max(0, 1 - state.stow[a]);
+        const slide = state.ext * maxExt * (1 - state.stow[a]);
+        // arm axis in three.js local space is -side along Z
+        const dirx = -side * sy, dirz = -side * cy;
+
+        const put = (arr, base, c, s, szScale) => {
+          const d = base + slide;
+          writeTRS(arr, idx * 16, c, s, cx + dirx * d, yy, cz + dirz * d, kk, kk, kk * szScale);
+        };
+        put(bulbArr, geos.BULB_OFF, cy, sy, 1);
+        // prism and nose point their narrow end outwards: flip 180 deg for +Y
+        const fc = side > 0 ? -cy : cy;
+        const fs = side > 0 ? -sy : sy;
+        put(prismArr, 0, fc, fs, 1);            // geometry already sits at root..tip
+        put(noseArr, geos.TIP_OFF, fc, fs, 1);  // nose mesh is pre-flattened
+        put(seamArr, geos.SEAM_OFF, cy, sy, 1);
+      }
+    }
+
+    // face discs: one per docked group, from a small pool
+    let used = 0;
+    for (const [m, kind] of facesFor) {
+      if (used >= faces.length) break;
+      const p = f.m[m];
+      const z0 = f.z ? f.z[m] : 0;
+      const mesh = faces[used++];
+      mesh.visible = true;
+      mesh.material = kind === 0 ? mats.faceHappy : mats.faceAngry;
+      mesh.position.set(p[0], z0 + height / 2, -p[1]);
+      mesh.rotation.y = p[2];
+    }
+    for (let j = used; j < faces.length; j++) faces[j].visible = false;
+
+    for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam', 'shadow']) {
+      inst[key].instanceMatrix.needsUpdate = true;
+    }
+    if (colorsDirty) {
+      for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam']) {
+        inst[key].instanceColor.needsUpdate = true;
       }
     }
     dirty = true;
@@ -373,19 +461,34 @@ export async function createStage({ canvas, wrap }) {
   }
 
   function clearScene() {
-    for (const bot of modules) scene.remove(bot.group);
+    if (inst) {
+      for (const key of ['ball', 'bulb', 'prism', 'nose', 'seam', 'shadow']) scene.remove(inst[key]);
+      inst = null;
+    }
     for (const g of ghosts) scene.remove(g);
+    for (const f of faces) scene.remove(f);
+    if (grid) { scene.remove(grid); grid = null; }
     modules = [];
     ghosts = [];
+    faces = [];
   }
 
   function setScene(next) {
     clearScene();
     data = next;
-    size = data.module_size || 0.03;
-    height = data.module_height || size * 0.42;
+    size = data.module_size || 0.0126;
+    height = data.module_height || size;
+    pitch = data.pitch || size;
     fps = data.fps || 120;
-    if (!geos) buildGeometry(size);
+    if (!geos || Math.abs(geoSize - size) > 1e-9) buildGeometry(size);
+
+    // ground: 96 grid cells of one ball pitch each
+    const groundSize = 96 * pitch;
+    ground.scale.set(groundSize, groundSize, 1);
+    grid = new THREE.GridHelper(groundSize, 96, 0x2a3b4f, 0x18222e);
+    grid.material.transparent = true;
+    grid.material.opacity = 0.6;
+    scene.add(grid);
 
     for (const target of data.targets) {
       const g = new THREE.Mesh(geos.slot, mats.slot);
@@ -394,25 +497,56 @@ export async function createStage({ canvas, wrap }) {
       scene.add(g);
       ghosts.push(g);
     }
-    const n = data.frames[0].m.length;
-    for (let i = 0; i < n; i++) {
-      const bot = buildBot();
-      scene.add(bot.group);
-      modules.push(bot);
-    }
-    armState = Array.from({ length: n }, () => ({ ext: 0 }));
 
-    // frame the action, not the whole 1.2 m grid
+    const n = data.frames[0].m.length;
+    const mk = (geom, mat, count) => {
+      const m = new THREE.InstancedMesh(geom, mat, Math.max(1, count));
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage || 35048);
+      m.frustumCulled = false;
+      scene.add(m);
+      return m;
+    };
+    const big = n > 64;
+    const g = big ? geos.lod : geos;
+    inst = {
+      ball: mk(g.ball, big ? mats.shellLod : mats.shell, n),
+      bulb: mk(g.bulb, big ? mats.armLod : mats.arm, 2 * n),
+      prism: mk(geos.prism, big ? mats.prismLod : mats.prism, 2 * n),
+      nose: mk(g.nose, big ? mats.armLod : mats.arm, 2 * n),
+      seam: mk(g.seam, mats.seam, 2 * n),
+      shadow: mk(g.shadow, mats.shadow, n),
+      _filled: 0,
+      _dock: new Array(n).fill(null),
+    };
+    modules = Array.from({ length: n }, () => ({ ext: 0.6, stow: [0, 0] }));
+
+    // face disc pool: enough for a handful of docked groups, reused per frame
+    const pool = Math.min(8, Math.max(2, n));
+    for (let j = 0; j < pool; j++) {
+      const fm = new THREE.Mesh(geos.face, mats.faceHappy);
+      fm.visible = false;
+      scene.add(fm);
+      faces.push(fm);
+    }
+
+    // frame the action, not the whole grid
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (const f of data.frames) {
-      for (const p of f.m) {
+    for (const fr of data.frames) {
+      for (const p of fr.m) {
         x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]);
         y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
       }
     }
-    const span = Math.max(x1 - x0, y1 - y0, 0.05);
+    for (const target of data.targets) {
+      x0 = Math.min(x0, target[0]); x1 = Math.max(x1, target[0]);
+      y0 = Math.min(y0, target[1]); y1 = Math.max(y1, target[1]);
+    }
+    const span = Math.max(x1 - x0, y1 - y0, size);
+    // the arm tips reach 1.73 ball diameters from a module centre
     lookAt.set((x0 + x1) / 2, size * 0.6, -(y0 + y1) / 2);
-    radius = Math.min(0.55, Math.max(0.12, span * 1.55));
+    radius = Math.min(3.0, Math.max(0.045, span * 1.35 + size * 2.9));
+    scene.fog.near = radius * 0.85;
+    scene.fog.far = radius * 5.5;
     t = 0;
     setFrame(0);
     fit();
@@ -421,8 +555,8 @@ export async function createStage({ canvas, wrap }) {
   // ---- camera --------------------------------------------------------------
   let az = 0.72;
   let el = 0.52;
-  let radius = 0.2;
-  const lookAt = new THREE.Vector3(0, 0.018, 0);
+  let radius = 0.12;
+  const lookAt = new THREE.Vector3(0, 0.008, 0);
 
   function fit() {
     const w = wrap.clientWidth || 800;
@@ -468,7 +602,7 @@ export async function createStage({ canvas, wrap }) {
   });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    radius = Math.min(1.0, Math.max(0.06, radius * (1 + Math.sign(e.deltaY) * 0.08)));
+    radius = Math.min(3.0, Math.max(0.02, radius * (1 + Math.sign(e.deltaY) * 0.08)));
     dirty = true;
   }, { passive: false });
 
