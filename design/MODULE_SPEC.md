@@ -13,13 +13,12 @@ otherwise the policy learns a robot you are not building.
 | Lattice pitch | 12.6 mm centre-to-centre in x, y and z; two docked balls touch at one pitch and latch up to 6 neighbours (±x, ±y, ±z) | `EnvConfig.pitch` |
 | Collision shape | sphere of radius 6.3 mm (the ball itself); a ball grazes a neighbour tangentially instead of wedging on a box edge | `microbot_rl/model.py` |
 | Mass | ~1.5 g (`density 1400 kg/m³`; a 12.6 mm sphere is 1.05 cm³/1000) | `EnvConfig.module_density` |
-| Chassis | a central ball with **two arms on opposite sides of the ball**, at 90° to the ±X docking faces (arm axis = local ±Y). Each arm is a rounded **bulb** (Ø 9 mm) seated in the ball at 6.45 mm, carrying a **tapered octagonal prism** (9.6 mm across corners at the root at 8.1 mm, 3.7 mm at the tip) with a rounded **nose**; tips at ±21.83 mm, so **43.65 mm tip-to-tip = 3.46 : 1 length to width**, 50% longer reach than the earlier 30 mm shard art. Shape reference: the film still of Hiro's bot in the petri dish and the printed model at MakerWorld 64069 (visual reference only, no files copied). Octagon flats face the lattice axes; faces sit on top of the ball | `web/stage.js`, `render.py` |
+| Chassis | a central ball with **two arms on opposite sides of the ball**, at 90° to the ±X docking faces (arm axis = local ±Y). Each arm is a rounded **bulb** (Ø 9 mm) seated in the ball at 6.45 mm, carrying a **tapered octagonal prism** (9.6 mm across corners at the root at 8.1 mm, 3.7 mm at the tip) with a rounded **nose**; tips at ±21.83 mm, so **43.65 mm tip-to-tip = 3.46 : 1 length to width**, 50% longer reach than the earlier 30 mm shard art. Shape reference: the film still of Hiro's bot in the petri dish and the printed model at MakerWorld 64069 (visual reference only, no files copied). Octagon flats face the lattice axes | `web/stage.js`, `render.py` |
 | Arms | each bulb-and-taper arm is a **separate part hung on the ball**: it slides axially up to **3 mm** out of the ball socket while the bulb stays engaged. A free arm sits open; a docked arm locks in. **An arm whose axis (±local Y) has a latched neighbour stows** (retracts into the ball) so dense walls/blocks pack ball-to-ball without passing through a neighbour; outward arms stay out | `web/stage.js` (`setFrame`), `render.py` (`_stowed_arms`) |
-| Heads | the lead bot of each docked group wears a round face disc on top of its ball (yellow happy; red angry for a second group), after the printed heads. Single bots stay plain black. Art only: no physics effect | `web/stage.js` (`faceTexture`, `setFrame`) |
 | Docking faces | the ball surface in 6 directions (±x, ±y, ±z); balls touch at 12.6 mm | `Lattice.adjacent` |
-| Latch tolerance | 5.5 mm in-plane (0.44 pitch, under pitch/2 so a ball cannot latch to the wrong neighbour), 4 mm in height, 20° yaw before it grabs | `dock_tol`, `dock_tol_z`, `dock_angle` |
-| Magnetic reach | 6 mm beyond contact, same height only | `mag_reach` |
-| Magnet force | ~0.010 N peak attraction on approach | `magnet_force` |
+| Latch tolerance | 1.5 mm in-plane, 2 mm in height, 7° yaw before the latch welds; the weld freezes the measured pose (no snap). A free ball must also sit within 1.2 mm of its own layer height, so a ball still descending cannot side-weld in mid-air | `dock_tol`, `dock_tol_z`, `dock_angle` |
+| Magnetic reach | 8 mm from the docked register (3D, relative to the partner's actual pose) | `mag_reach` |
+| Magnet force | up to 0.020 N pulling a free ball towards the docked register | `magnet_force` |
 | Yaw inertia | derived from the 12.6 mm ball geometry (plus joint armature) | `microbot_rl/model.py` |
 | Floor friction | µ ≈ 0.20 | `floor_friction` |
 | Ball-on-ball friction | µ ≈ 0.05 (smooth shell, a graze slides out) | `bond_friction` |
@@ -90,6 +89,6 @@ passive and latching is automatic in register. A coil per face would let a modul
 - magnet hysteresis and the energy of latching,
 - arm collision and articulation physics (arms are art; the collision body is the ball),
 - module-to-module packet loss,
-- a trained policy on the 12.6 mm ball plant (the old 30 mm checkpoint does not fit).
+- a formed learned policy on the 12.6 mm ball plant (first retrain: dock fraction 0.57-0.86, RMS 11-18 mm, not formed yet; local checkpoint `checkpoints/block6_ball_v3.pt`).
 
 See the top-level README for the honest status of the policies.
