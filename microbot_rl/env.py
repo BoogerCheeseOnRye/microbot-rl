@@ -274,21 +274,33 @@ class MicroAssemblyEnv:
         #    docked register (the vector ``off``) once their centres are within
         #    mag_reach of it, in 3D.  The field closes the last millimetres and
         #    self-aligns a ball onto the one above or below it, then the latch
-        #    freezes the pose the physics reached.
+        #    freezes the pose the physics reached.  The pull is mutual: equal and
+        #    opposite on the two balls, so a free module also tugs a neighbour
+        #    (or a welded cluster) towards the register.  A pair inside one rigid
+        #    cluster is already fixed relative to itself: the two pulls cancel.
         self.data.xfrc_applied[:] = 0.0
+        v3 = self.velocities()[:, :3]
         for i, j, off in self.pairs:
             if (i, j) in self.welded:
+                continue
+            ci = self.cluster_of.get(i)
+            if ci is not None and ci == self.cluster_of.get(j):
                 continue
             err = off - (p3[j] - p3[i])
             e = float(np.linalg.norm(err))
             if e < 1e-9 or e > cfg.mag_reach:
                 continue
-            f = cfg.magnet_force * (1.0 - e / cfg.mag_reach)
+            # pull grows from zero at the register like a spring (stiffness
+            # magnet_force / mag_soft) and fades to zero at the edge of reach:
+            # a flat pull near the register would fling the ball across it
+            f = cfg.magnet_force * (1.0 - e / cfg.mag_reach) * min(1.0, e / cfg.mag_soft)
             u = err / e
-            if i not in self.cluster_of:
-                self.data.xfrc_applied[self.body_ids[i], :3] -= f * u
-            if j not in self.cluster_of:
-                self.data.xfrc_applied[self.body_ids[j], :3] += f * u
+            # passive drag: a moving magnet in a conductor brakes the pair's
+            # relative motion (eddy currents).  It only removes energy, so the
+            # balls settle onto the register instead of bouncing around it.
+            drag = cfg.mag_drag * (v3[j] - v3[i])
+            self.data.xfrc_applied[self.body_ids[i], :3] += -f * u + drag
+            self.data.xfrc_applied[self.body_ids[j], :3] += f * u - drag
 
         # 3. integrate (contacts are real: floor, other shards, other clusters)
         for _ in range(cfg.frame_skip):
@@ -401,24 +413,46 @@ class MicroAssemblyEnv:
     # ------------------------------------------------------------------ docks
     def _update_docks(self) -> list[tuple[int, int]]:
         new: list[tuple[int, int]] = []
+        cfg = self.cfg
         for i, j, off in self.pairs:
             if (i, j) in self.welded:
                 continue
             pose = self.poses()
             pose3 = self.poses3()
             d = pose3[j] - pose3[i]
-            if float(np.linalg.norm(d[:2] - off[:2])) > self.cfg.dock_tol:
+            dyaw = abs(float(wrap_angle(pose[j, 2] - pose[i, 2])))
+            # a link that closes a loop: both balls are already held relative to
+            # each other by the welds around the loop.  The bond closes when the
+            # balls really touch on the register (the loop may carry a small
+            # bend from the welds that built it), not by re-checking a nominal
+            # offset the rigid loop can no longer change.
+            ci = self.cluster_of.get(i)
+            if ci is not None and ci == self.cluster_of.get(j):
+                unit = off / float(np.linalg.norm(off))
+                e = d - off
+                radial = float(np.dot(e, unit))          # gap (+) or push (-)
+                trans = float(np.linalg.norm(e - radial * unit))
+                if abs(radial) > cfg.contact_tol or trans > cfg.loop_tol:
+                    continue
+                if abs(float(d[2] - off[2])) > cfg.dock_tol_z:
+                    continue
+                if dyaw > cfg.loop_angle:
+                    continue
+                self._latch(i, j, off)
+                new.append((i, j))
                 continue
-            if abs(float(d[2] - off[2])) > self.cfg.dock_tol_z:
+            if float(np.linalg.norm(d[:2] - off[:2])) > cfg.dock_tol:
                 continue
-            if abs(float(wrap_angle(pose[j, 2] - pose[i, 2]))) > self.cfg.dock_angle:
+            if abs(float(d[2] - off[2])) > cfg.dock_tol_z:
+                continue
+            if dyaw > cfg.dock_angle:
                 continue
             # a free ball must be seated at its own layer height before a face
             # magnet can grab: otherwise a ball still descending past a side
             # neighbour would weld to it in mid-air, above its base slot
             unseated = any(
                 m not in self.cluster_of
-                and abs(float(pose3[m, 2]) - float(self.targets[m, 2])) > 0.6 * self.cfg.dock_tol_z
+                and abs(float(pose3[m, 2]) - float(self.targets[m, 2])) > cfg.seat_tol
                 for m in (i, j)
             )
             if unseated:
