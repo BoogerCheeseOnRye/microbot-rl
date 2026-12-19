@@ -284,10 +284,13 @@ def export_scene(
     """Record one rollout as JSON for the browser 3D viewer.
 
     Written in metres, sim frame (x, y, yaw); the viewer maps it to three.js.
-    One frame per 120 Hz control tick, played back at ``cfg.render_fps``.  Pass
-    the same ``seed`` as ``render_episode`` to view the identical episode.
+    One frame per control tick, played back at the control rate
+    (1 / (dt * frame_skip)) so the browser plays real-time physics, not a
+    sped-up clip.  Pass the same ``seed`` as ``render_episode`` to view the
+    identical episode.
     """
-    fps = env.cfg.render_fps if fps is None else fps
+    if fps is None:
+        fps = int(round(1.0 / (env.cfg.dt * env.cfg.frame_skip)))
     obs = env.reset(seed=seed)
     frames: list[dict] = []
     for t in range(env.cfg.max_steps):
