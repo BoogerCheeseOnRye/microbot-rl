@@ -43,13 +43,13 @@ class EnvConfig:
     v_max_z: float = 0.12          # m/s vertical speed demand
 
     # --- magnets / docking --------------------------------------------------
-    magnet_force: float = 0.010    # N peak attraction on approach (ball is ~1.5 g)
-    mag_reach: float = 0.006       # m beyond contact where the field bites (~pitch / 2)
-    dock_tol: float = 0.0055       # m capture radius (0.44 pitch); stays under pitch / 2
-                                   # so a ball can never latch to the wrong neighbour
-    dock_angle: float = 0.35       # rad (~20 deg) yaw window to latch
+    magnet_force: float = 0.020    # N peak 3D pull towards the docked register (ball is ~1.5 g)
+    mag_reach: float = 0.008       # m how far the 3D magnet field reaches
+    dock_tol: float = 0.0015       # m latch window in-plane; the weld freezes the measured
+                                   # pose (no snap), magnets close the last millimetres
+    dock_angle: float = 0.12       # rad (~7 deg) yaw window to latch
     cling_reach: float = 0.020     # m, a module can haul itself up a neighbour inside this
-    dock_tol_z: float = 0.004      # m height window for a vertical (ball-on-ball) dock
+    dock_tol_z: float = 0.002     # m height window for a vertical (ball-on-ball) dock
     formed_rms_mm: float = 5.0     # rms slot error below which a full dock counts as formed
 
     # --- walking (microbot_rl/walk.py) --------------------------------------
