@@ -1,13 +1,12 @@
-"""Locomotion: a welded line of shards has to walk itself to a goal point.
+"""Locomotion: a welded line of shards crawls on its arms to a goal point.
 
-The assembly task lets every shard thrust.  Here a *docked* shard's thrusters are
-locked out (the latch owns that face), so the line cannot crowd-surf to the goal.
-The only way it travels is a step cycle: release the rear shard, let it climb
-over the body, fly it forward, drop it in front of the leader and latch.  The
-gait has to be discovered from a single "distance to goal" reward.
+The baseline is ground-only: arms row against the floor, there is no vertical
+thrust and no lift, so the line stays on the floor for the whole episode.  The
+four modules row together as one welded body; the release channel is retained
+for API/checkpoint compatibility but is not used by the grounded gait.
 
-Action is 5 wide: vx, vy, vz, yaw, release.  The first four are the same thrust
-vector the assembly task uses, so the two skills share an action space.
+Action is 5 wide: vx, vy, vz, yaw, release.  The first four match the assembly
+action space; vz is ignored in the ground-only plant.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ class WalkEnv(MicroAssemblyEnv):
 
     RELEASE_GRACE = 20    # steps a freshly released latch stays open
     OCCUPIED = 0.55       # a register closer than this to another shard is taken
-    lock_docked_thrusters = True
+    lock_docked_thrusters = True   # legacy thruster branch only; arm_drive rows together
 
     def __init__(self, cfg=None, reward: RewardConfig | None = None, seed: int = 0):
         # a walker is always the 4-shard line, whatever shape the caller passed
@@ -100,34 +99,41 @@ class WalkEnv(MicroAssemblyEnv):
         self.rel_timer = np.maximum(0, self.rel_timer - 1)
         released = self._apply_release(a[:, 4])
 
-        # 2. thrusters: planar/yaw are velocity servos, vertical is real thrust
-        #    (same plant as the assembly env: a_z = 0 is thrusters off, about
-        #    cfg.hover holds the weight, 1 climbs; rotor lag and one shared 3D
-        #    thrust budget)
+        # 2. arm traction: planar/yaw are velocity servos, there is no vertical
+        #    force.  Docked modules row with the cluster; gravity keeps the
+        #    line on the floor.  The legacy thruster branch stays for arm_drive=False.
         ctrl = np.stack(
             [a[:, 0] * cfg.v_max, a[:, 1] * cfg.v_max,
-             np.clip(a[:, 2], 0.0, 1.0) * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
+             (np.zeros(self.n) if cfg.arm_drive
+              else np.clip(a[:, 2], 0.0, 1.0) * cfg.v_max_z),
+             a[:, 3] * cfg.yaw_max], axis=1
         )
         vel = self.velocities()
         acc = np.clip((ctrl - vel) / cfg.servo_tau, -self.acc_limit, self.acc_limit)
         qfrc = self.dof_inertia * acc
-        az = np.clip(a[:, 2], 0.0, 1.0)
-        if cfg.thrust_tau > 0.0:
-            alpha = 1.0 - math.exp(-self.dt_ctrl / cfg.thrust_tau)
-            self.thrust_state = self.thrust_state + (az - self.thrust_state) * alpha
+        if cfg.arm_drive:
+            self.thrust_state[:] = 0.0
+            qfrc[:, 2] = 0.0
+            grounded = self.z <= cfg.arm_ground_tol
+            qfrc[~grounded] = 0.0
         else:
-            self.thrust_state = az.copy()
-        qfrc[:, 2] = self.mass * cfg.thrust_acc * self.thrust_state
-        plan_f = np.linalg.norm(qfrc[:, :2], axis=1)
-        tot_f = np.sqrt(plan_f ** 2 + qfrc[:, 2] ** 2)
-        budget = self.mass * cfg.thrust_acc
-        over = tot_f > budget
-        scale = np.ones(self.n)
-        scale[over] = budget[over] / tot_f[over]
-        qfrc[:, :2] *= scale[:, None]
-        qfrc[:, 2] *= scale
-        for cluster in self.clusters:      # docked modules cannot thrust
-            qfrc[cluster.members] = 0.0
+            az = np.clip(a[:, 2], 0.0, 1.0)
+            if cfg.thrust_tau > 0.0:
+                alpha = 1.0 - math.exp(-self.dt_ctrl / cfg.thrust_tau)
+                self.thrust_state = self.thrust_state + (az - self.thrust_state) * alpha
+            else:
+                self.thrust_state = az.copy()
+            qfrc[:, 2] = self.mass * cfg.thrust_acc * self.thrust_state
+            plan_f = np.linalg.norm(qfrc[:, :2], axis=1)
+            tot_f = np.sqrt(plan_f ** 2 + qfrc[:, 2] ** 2)
+            budget = self.mass * cfg.thrust_acc
+            over = tot_f > budget
+            scale = np.ones(self.n)
+            scale[over] = budget[over] / tot_f[over]
+            qfrc[:, :2] *= scale[:, None]
+            qfrc[:, 2] *= scale
+            for cluster in self.clusters:      # legacy: docked modules cannot thrust
+                qfrc[cluster.members] = 0.0
         self.data.qfrc_applied[self.dof_adr] = qfrc
 
         pose3 = self.poses3()
