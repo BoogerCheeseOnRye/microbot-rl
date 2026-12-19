@@ -39,7 +39,7 @@ Three rules make it finish every shape on every seed:
   register of the larger one until the link between them latches.
 
 All distances scale with the ball pitch, so the same controller works for any
-shape on the 12.6 mm ball lattice.
+shape on the 25 mm ball lattice.
 
     PYTHONPATH=. .venv/bin/python -m microbot_rl.scripted stack4
 """
