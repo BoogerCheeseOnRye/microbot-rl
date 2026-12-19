@@ -8,7 +8,8 @@
  * Sim frame: x, y planar with yaw about +z. Here: X = sim x, Z = -sim y, Y up.
  *
  * The microbot is a central ball (the connector; its diameter IS the lattice
- * pitch, 12.6 mm) with two arms on opposite sides of the ball along local +-Y
+ * pitch, 25 mm on the build baseline) with two film-art arms on opposite sides
+ * of the ball along local +-Y
  * (three.js local +-Z), i.e. at 90 degrees to the +-X docking faces.  Each arm
  * is a bulb seated in the ball, a tapered octagonal prism 50% longer than the
  * old shard arm, and a rounded nose.  The mesh proportions match render.py.
@@ -62,7 +63,8 @@ export async function createStage({ canvas, wrap }) {
   let geoSize = 0;
 
   // All lengths are fractions of the ball diameter `size` (= lattice pitch,
-  // 12.6 mm).  The arm axis is local +-Z here, which is sim local +-Y.
+  // 25 mm on the build baseline).  The arm axis is local +-Z here, which is
+  // sim local +-Y.  Arms are visual only; hardware folds them inside the ball.
   function buildGeometry(size) {
     const BALL_R = size * 0.500;        // ball radius = half the ball diameter
     const BULB_R = size * 0.357;        // rounded arm base (4.5 mm)
@@ -138,9 +140,9 @@ export async function createStage({ canvas, wrap }) {
 
   // ---- state ---------------------------------------------------------------
   let data = null;
-  let size = 0.0126;
-  let height = 0.0126;
-  let pitch = 0.0126;
+  let size = 0.025;
+  let height = 0.025;
+  let pitch = 0.025;
   let fps = 120;
   let modules = [];        // per-module { ext, stow:[+, -] }
   let inst = null;         // the six InstancedMeshes
@@ -223,7 +225,7 @@ export async function createStage({ canvas, wrap }) {
       inst._filled = n;
     }
 
-    const maxExt = size * 0.238;      // 3 mm slide on a 12.6 mm ball
+    const maxExt = size * 0.238;      // visual arm slide
 
     for (let m = 0; m < n; m++) {
       const p = f.m[m];
@@ -319,7 +321,7 @@ export async function createStage({ canvas, wrap }) {
   function setScene(next) {
     clearScene();
     data = next;
-    size = data.module_size || 0.0126;
+    size = data.module_size || 0.025;
     height = data.module_height || size;
     pitch = data.pitch || size;
     fps = data.fps || 120;
