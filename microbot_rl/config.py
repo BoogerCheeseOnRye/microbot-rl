@@ -1,18 +1,20 @@
 """Configuration for the microbot self-assembly environment and PPO training.
 
-Build baseline: 25 mm ball cell, ~12.3 g, 196 mN thrust budget (1.6 g), four
-ducted fans, 1S LiPo, EPM (electropermanent magnet) latches, fold-flat arms.
-This replaces the first 12.6 mm / 1.5 g / 45 mN flying draft, which could not
-fit thrusters, battery, magnets and arms in a 1.05 cm^3 ball (see
+Build baseline: 25 mm ball cell, ~12.3 g, ground-only arm traction, EPM
+(electropermanent magnet) latches, fold-flat arms.  The earlier 196 mN thruster
+budget is retired as the baseline: modules have no vertical thrust and no hover.
+This replaces the first 12.6 mm / 1.5 g / 45 mN flying draft, which could not fit
+thrusters, battery, magnets and arms in a 1.05 cm^3 ball (see
 design/MODULE_SPEC.md for the measured limits and the prototype gates).
 
-A module is a 25 mm ball cell with three axes of thrust plus yaw (4 DOF).  The
-central sphere is the connector: two modules dock when their ball faces touch,
-so the lattice pitch in x, y and z is the ball diameter (25 mm).  Balls are
-solid against the floor and against every other ball; up to six neighbours
-(plus and minus x, y, z) can latch.  Keep this file as the single source of
-truth for the sim -> CAD/PCB handover: every mechanical number the sim assumes
-lives here.
+A module is a 25 mm ball cell with planar arm traction plus yaw (4 DOF).  The
+arms row against the floor, so there is no vertical thrust, no hover and no
+flight.  The central sphere is the connector: two modules dock when their ball
+faces touch, so the lattice pitch in x, y and z is the ball diameter (25 mm).
+Balls are solid against the floor and against every other ball; up to six
+neighbours (plus and minus x, y, z) can latch.  Keep this file as the single
+source of truth for the sim -> CAD/PCB handover: every mechanical number the
+sim assumes lives here.
 """
 
 from __future__ import annotations
@@ -29,16 +31,20 @@ class EnvConfig:
     pitch: float = 0.025           # centre-to-centre spacing when two balls touch
     module_density: float = 1500.0  # kg/m^3 -> ~12.3 g 25 mm ball (arms are visual)
 
-    # --- thrust / actuation -------------------------------------------------
-    thrust_acc: float = 16.0       # m/s^2 of lift at full vertical command (~196 mN, 1.6 g)
-    acc_max: float = 6.0           # m/s^2 planar acceleration authority (~74 mN)
-    acc_max_z: float = 16.0        # m/s^2 vertical authority (same as thrust_acc; kept for API)
-    alpha_max: float = 150.0       # rad/s^2 angular authority (folded arms, ~0.13 mN m needed)
+    # --- arm traction / actuation -------------------------------------------
+    # Ground-only baseline: arms row against the floor.  There is no vertical
+    # thrust and no lift authority; a module can only drive while grounded.
+    arm_drive: bool = True         # True: arm traction on the floor; no lift
+    arm_ground_tol: float = 0.002  # m, max underside height for arm contact
+    thrust_acc: float = 16.0       # legacy thruster budget (unused when arm_drive)
+    acc_max: float = 6.0           # m/s^2 planar arm traction authority
+    acc_max_z: float = 0.0         # m/s^2 vertical authority: none on the floor
+    alpha_max: float = 150.0       # rad/s^2 angular authority (~0.13 mN m needed)
     servo_tau: float = 0.02        # s, planar/yaw velocity servo time constant
-    thrust_tau: float = 0.04       # s, first-order rotor spin-up/down time constant
+    thrust_tau: float = 0.04       # s, legacy rotor lag (unused when arm_drive)
     v_max: float = 0.10            # m/s planar demand
     yaw_max: float = 3.0           # rad/s
-    v_max_z: float = 0.08          # m/s vertical speed demand
+    v_max_z: float = 0.0           # m/s vertical speed demand: none on the floor
 
     # --- physics ------------------------------------------------------------
     dt: float = 1.0 / 240.0        # 240 Hz MuJoCo step
