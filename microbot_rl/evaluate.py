@@ -32,7 +32,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def load_policy(ckpt_path: str):
-    ckpt = torch.load(ckpt_path, map_location="cpu")
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     policy = ModulePolicy(ckpt["obs_dim"], ckpt["act_dim"], ckpt.get("hidden", 128))
     policy.load_state_dict(ckpt["policy"])
     policy.eval()
