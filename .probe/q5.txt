@@ -1,0 +1,1 @@
+Run .venv/bin/python -m microbot_rl.train --shape block6 now.
