@@ -1,4 +1,4 @@
-"""Build the interactive app: one page, task buttons, the swarm flying live in 3D.
+"""Build the interactive app: one page, task buttons, the swarm crawling live in 3D.
 
 The page is static (see ``web/``): it loads ``tasks.json``, and clicking a task
 fetches that rollout's ``scenes/<id>.json`` and plays it in the three.js stage.
@@ -6,7 +6,7 @@ Nothing is pre-rendered as video, so a button click shows the plant doing the
 task immediately instead of downloading a clip.
 
     PYTHONPATH=. .venv/bin/python -m microbot_rl.app
-    PYTHONPATH=. .venv/bin/python -m microbot_rl.app --only walk,stack
+    PYTHONPATH=. .venv/bin/python -m microbot_rl.app --only walk
     PYTHONPATH=. .venv/bin/python -m microbot_rl.app --skip-scenes   # just re-copy the page
 """
 
@@ -23,7 +23,7 @@ import numpy as np
 from .deps import ensure_three
 from .env import make_env
 from .render import export_scene
-from .scripted import Sequencer
+from .scripted import GroundSequencer, Sequencer
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = Path(__file__).resolve().parent / "web"
@@ -31,18 +31,13 @@ ASSETS = ("index.html", "app.css", "app.js", "stage.js", "three.module.min.js")
 
 TASKS = [
     dict(
-        id="walk", label="Walk", sub="4 modules · scripted gait",
-        note="Lift, drift, settle: the welded line walks its centroid to the goal, one ball pitch per step.",
+        id="walk", label="Walk", sub="4 modules · arm crawl",
+        note="Arm crawl on the floor: the welded line rows its arms and moves its centroid to the goal. No thrusters, no lift.",
         env="walk", steps=900, seed=3,
     ),
     dict(
-        id="stack", label="Stack", sub="4 modules · scripted assembler",
-        note="Two layers: each ball thrusts up over the neighbouring ball, lowers onto the ball below it and the magnets latch.",
-        shape="stack4", steps=1200, seed=7,
-    ),
-    dict(
         id="assemble", label="Assemble", sub="6 modules · PPO policy",
-        note="Trained PPO policy: each module flies itself to its slot, aligns with the keyed funnel and latches ball-to-ball into the 2x3 block.",
+        note="Ground-only PPO policy: each module rows on the floor to its slot, aligns with the keyed funnel and latches into the flat 2x3 block.",
         shape="block6", steps=1200, seed=7, ckpt="checkpoints/block6_25mm.pt",
     ),
 ]
@@ -103,12 +98,14 @@ def _env_and_policy(task: dict):
             if not ok:
                 print(f"  checkpoint {task['ckpt']} not formed on probe seeds -> scripted assembler")
                 env = make_env(task["shape"], seed=0, max_steps=task["steps"])
-                return env, Sequencer(env), True
+                pol = GroundSequencer(env) if env.cfg.arm_drive else Sequencer(env)
+                return env, pol, True
             env = make_env(task["shape"], seed=0, max_steps=task["steps"])
             return env, policy, False
         except Exception as exc:  # missing torch, old checkpoint, shape mismatch
             print(f"  checkpoint fallback ({type(exc).__name__}: {exc})")
-    return env, Sequencer(env), True
+    env = make_env(task["shape"], seed=0, max_steps=task["steps"])
+    return env, (GroundSequencer(env) if env.cfg.arm_drive else Sequencer(env)), True
 
 
 def build_scene(task: dict, path: Path) -> dict:
@@ -169,8 +166,8 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
             entry["sub"] = f"{task['shape']} · scripted assembler"
             entry["note"] = ("The learned checkpoint did not pass the quality gate on this "
                              "build, so this rollout uses the scripted assembler on the 25 mm "
-                             "baseline. Every motion is thrust and contact; the keyed funnel and "
-                             "EPM latch only freeze the seated pose the physics reached.")
+                             "ground-only baseline. Every motion is floor contact and arm traction; "
+                             "the keyed funnel and EPM latch only freeze the seated pose the physics reached.")
         stats.pop("fallback", None)
         entry.update(stats)
         manifest.append(entry)
