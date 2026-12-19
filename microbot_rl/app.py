@@ -54,11 +54,10 @@ def _env_and_policy(task: dict):
         env, pol = env_and_gait(task["steps"])
         return env, pol, False
     # a trained checkpoint is only used if it loads on this plant AND beats the
-    # scripted assembler on a quick probe (formed on both probe seeds).  The first
-    # PPO retrain on the 12.6 mm ball plant is still learning (dock fraction
-    # 0.57-0.86, RMS 11-18 mm, not formed), so the probe falls back to the
-    # scripted assembler.  Missing file, missing torch or a shape mismatch (old
-    # 30 mm checkpoint, 40-float observation) also fall back.
+    # scripted assembler on a quick probe (formed on both probe seeds).  No PPO
+    # policy has been trained on the 25 mm baseline yet (the old 12.6 mm
+    # checkpoint is stale), so the probe falls back to the scripted assembler.
+    # Missing file, missing torch or a shape mismatch also fall back.
     ckpt = ROOT / task["ckpt"] if task.get("ckpt") else None
     if ckpt is not None and not ckpt.exists():
         ckpt = None
@@ -155,10 +154,10 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
             }
         if task.get("ckpt") and stats.get("fallback"):
             entry["sub"] = f"{task['shape']} · scripted assembler"
-            entry["note"] = ("Scripted assembler: PPO is retraining on this plant. The best policy "
-                             "so far docks 0.57-0.86 of the links at 11-18 mm RMS (not formed "
-                             "yet), so the scripted assembler stays as the demo. Every motion is "
-                             "thrust and contact; the latch only freezes the pose physics reached.")
+            entry["note"] = ("Scripted assembler on the 25 mm baseline. PPO has not been "
+                             "trained on this plant yet, so no learned checkpoint is used. "
+                             "Every motion is thrust and contact; the keyed funnel and EPM latch "
+                             "only freeze the seated pose the physics reached.")
         stats.pop("fallback", None)
         entry.update(stats)
         manifest.append(entry)
