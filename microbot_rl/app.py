@@ -36,13 +36,13 @@ TASKS = [
     ),
     dict(
         id="stack", label="Stack", sub="4 modules · scripted assembler",
-        note="Two layers: each ball climbs over the body, drops onto the ball below it and latches.",
+        note="Two layers: each ball thrusts up over the neighbouring ball, lowers onto the ball below it and the magnets latch.",
         shape="stack4", steps=1200, seed=7,
     ),
     dict(
-        id="assemble", label="Assemble", sub="6 modules · scripted (PPO retrain pending)",
-        note="Ball lattice block: each module flies to its slot, docks ball-to-ball and the 2x3 block closes.",
-        shape="block6", steps=1200, seed=7, ckpt="runs/v2/block6b/best.pt",
+        id="assemble", label="Assemble", sub="6 modules · scripted assembler",
+        note="Ball lattice block: each module thrusts to its slot, docks ball-to-ball and the 2x3 block closes.",
+        shape="block6", steps=1200, seed=7, ckpt="runs/v3/block6/best.pt",
     ),
 ]
 
@@ -53,11 +53,12 @@ def _env_and_policy(task: dict):
 
         env, pol = env_and_gait(task["steps"])
         return env, pol, False
-    # the trained checkpoint lives in runs/, which is not committed: a fresh clone
-    # or CI builds the scenes and falls back to the scripted assembler.  A
-    # checkpoint trained on the old 30 mm shard plant does not match the 12.6 mm
-    # ball plant (different geometry, 53-float local observation), so any load or
-    # shape mismatch also falls back to the scripted assembler.
+    # a trained checkpoint is only used if it loads on this plant AND beats the
+    # scripted assembler on a quick probe (formed on both probe seeds).  The first
+    # PPO retrain on the 12.6 mm ball plant is still learning (dock fraction
+    # 0.57-0.86, RMS 11-18 mm, not formed), so the probe falls back to the
+    # scripted assembler.  Missing file, missing torch or a shape mismatch (old
+    # 30 mm checkpoint, 40-float observation) also fall back.
     ckpt = ROOT / task["ckpt"] if task.get("ckpt") else None
     if ckpt is not None and not ckpt.exists():
         ckpt = None
@@ -79,6 +80,21 @@ def _env_and_policy(task: dict):
                     act, _, _ = net.act(torch.as_tensor(norm(obs)), deterministic=True)
                 return act.numpy().astype(np.float64)
 
+            # quality gate: the learned policy must form the shape on two probe
+            # seeds before it replaces the scripted assembler in the demo
+            ok = True
+            for probe in (task["seed"], 0):
+                obs = env.reset(seed=probe)
+                for _ in range(task["steps"]):
+                    obs, _, done, _ = env.step(policy(obs))
+                    if done:
+                        break
+                ok = ok and env.formed()
+            if not ok:
+                print(f"  checkpoint {task['ckpt']} not formed on probe seeds -> scripted assembler")
+                env = make_env(task["shape"], seed=0, max_steps=task["steps"])
+                return env, Sequencer(env), True
+            env = make_env(task["shape"], seed=0, max_steps=task["steps"])
             return env, policy, False
         except Exception as exc:  # missing torch, old checkpoint, shape mismatch
             print(f"  checkpoint fallback ({type(exc).__name__}: {exc})")
@@ -139,9 +155,10 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
             }
         if task.get("ckpt") and stats.get("fallback"):
             entry["sub"] = f"{task['shape']} · scripted assembler"
-            entry["note"] = ("Scripted assembler: the old 30 mm PPO checkpoint does not match "
-                             "the 12.6 mm ball plant (new 53-float local observation), so retrain "
-                             "to replace the script with a learned policy.")
+            entry["note"] = ("Scripted assembler: PPO is retraining on this plant. The best policy "
+                             "so far docks 0.57-0.86 of the links at 11-18 mm RMS (not formed "
+                             "yet), so the scripted assembler stays as the demo. Every motion is "
+                             "thrust and contact; the latch only freezes the pose physics reached.")
         stats.pop("fallback", None)
         entry.update(stats)
         manifest.append(entry)
