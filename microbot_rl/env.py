@@ -6,27 +6,34 @@ Episode shape (the Microduck-style loop, one env, many agents):
     ...      -> shards latch into the target lattice and weld into rigid clusters
     done     -> after ``max_steps`` control ticks
 
-Each shard is a 4-DOF body with **real contacts**: it drives on the floor, it can
-thrust upwards, and it cannot pass through the floor, through another free shard
-or through a latched cluster.  Docking is a rigid weld (one equality constraint
-per pair, activated on latch), so a finished structure is a genuine rigid
-assembly that sits under gravity rather than a pose the environment writes.
+Each module is a 4-DOF ball cell with **real contacts**: it drives on the floor,
+it can thrust upwards, and it cannot pass through the floor, through another free
+module or through a latched cluster.  The **central sphere is the connector**: two
+modules dock when their balls touch (centre distance = ball diameter = pitch), so
+a module can latch to up to six neighbours (+/-x, +/-y, +/-z).  Docking is a rigid
+weld (one equality per latch, activated on latch), so a finished structure is a
+genuine rigid assembly that sits under gravity rather than a pose the environment
+writes.
 
-Four modelling decisions are worth knowing about:
+Modelling decisions worth knowing about:
 
 * The planar servo is an inertia-scaled acceleration demand, not a plain
-  velocity gain.  A 30 mm shard has ~38 g of mass but only ~6e-6 kg m^2 of yaw
-  inertia, so a single gain for both is unstable at a 5 ms step.
+  velocity gain.  A 12.6 mm ball is ~1.5 g with a tiny yaw inertia, so a single
+  gain for both is unstable at a 5 ms step.
 * Vertical motion is a **thrust force** (``vz`` commands acceleration, no gravity
-  compensation), so an idle shard falls and rests on the floor or on whatever is
-  under it.  ``acc_max_z`` is well above gravity so a shard can climb and hover.
-* Latched clusters are welded, and welded members stop colliding with each other
-  through a per-cluster contact mask -- otherwise the contact solver fights the
-  equality constraint.  Different clusters still collide, which is what stops a
-  half-built structure from being driven through by the next shard.
-* Magnets are passive: a free shard is pulled towards the register of a
+  compensation), so an idle module falls and rests on the floor or on whatever is
+  under it.  ``acc_max_z`` is well above gravity so a module can climb and hover.
+* Latched clusters are welded.  Welded members sit at exactly one pitch and their
+  contacts are zero-penetration, so contacts stay on for every pair and nothing
+  fights the weld -- there is no per-cluster contact bitmask, which is what lets
+  the swarm grow past the old 15-group cap.
+* Magnets are passive: a free module is pulled towards the register of a
   not-yet-latched partner inside ``cfg.mag_reach``, in the plane.  Height is the
   controller's job.
+* Every observation is **fixed size for any swarm size**: the module's own slot
+error, velocity, heading, time left and the collective dock fraction, plus the
+K nearest other modules (``cfg.obs_neighbours``).  There is no all-pairs term, so
+the policy sees the same shape for 4 modules or 4000.
 """
 
 from __future__ import annotations
@@ -39,9 +46,9 @@ import numpy as np
 
 from .config import EnvConfig, RewardConfig
 from .lattice import Lattice
-from .model import FLOOR_BIT, build_xml
+from .model import build_xml
 
-OBS_BASE = 10  # dx, dy, dz, cos(dyaw), sin(dyaw), vx, vy, vz, w, t_left
+OBS_BASE = 11  # dx, dy, dz, cos(dyaw), sin(dyaw), vx, vy, vz, w, t_left, dock_frac
 OBS_PAIR = 6   # dx, dy, dz, cos(dyaw), sin(dyaw), latched
 
 
@@ -80,11 +87,17 @@ class MicroAssemblyEnv:
         self.act_dim = 4                              # vx, vy, vz, yaw
         self.obs_base = OBS_BASE
         self.obs_pair = OBS_PAIR
-        self.obs_dim = self.obs_base + self.obs_pair * (self.n - 1)
+        self.k_neighbours = int(self.cfg.obs_neighbours)
+        self.obs_dim = self.obs_base + self.obs_pair * self.k_neighbours
         self.dt_ctrl = self.cfg.dt * self.cfg.frame_skip
         self.rng = np.random.default_rng(seed)
 
-        self.model = mujoco.MjModel.from_xml_string(build_xml(self.cfg, self.n))
+        # one weld equality per dockable lattice link (O(n), not O(n^2)); the
+        # slots are bound to the right module pair when modules get their slots
+        self.n_welds = max(len(self.lattice.adjacent), self.n - 1)
+        self.model = mujoco.MjModel.from_xml_string(
+            build_xml(self.cfg, self.n, n_welds=self.n_welds)
+        )
         self.data = mujoco.MjData(self.model)
         m = self.model
 
@@ -119,13 +132,8 @@ class MicroAssemblyEnv:
             [self.cfg.acc_max, self.cfg.acc_max, self.cfg.acc_max_z, self.cfg.alpha_max]
         )
 
-        # one weld equality per pair, inactive until that pair docks
-        self.eq_id: dict[tuple[int, int], int] = {}
-        for i in range(self.n):
-            for j in range(i + 1, self.n):
-                self.eq_id[(i, j)] = mujoco.mj_name2id(
-                    m, mujoco.mjtObj.mjOBJ_EQUALITY, f"w{i}_{j}"
-                )
+        # weld slots: pair key -> equality index, filled by _bind_welds()
+        self.pair_eq: dict[tuple[int, int], int] = {}
 
         # per-episode state ---------------------------------------------------
         self.welded: set[tuple[int, int]] = set()
@@ -203,9 +211,11 @@ class MicroAssemblyEnv:
 
         angle_step = 2.0 * np.pi / self.n
         base = self.rng.uniform(0.0, 2.0 * np.pi)
-        # evenly spaced ring angles + jitter -> no spawn overlap by construction
+        # evenly spaced ring angles + jitter -> no spawn overlap by construction;
+        # the ring grows with n so a massive swarm still spawns clear of the shape
+        ring = max(cfg.spawn_radius, 1.15 * self.n * cfg.pitch / (2.0 * np.pi))
         angles = base + np.arange(self.n) * angle_step + self.rng.uniform(-0.32, 0.32, self.n) * angle_step
-        radius = cfg.spawn_radius * (1.0 + 0.10 * self.rng.standard_normal(self.n))
+        radius = ring * (1.0 + 0.10 * self.rng.standard_normal(self.n))
         # random heading, but within a latch window: a full +-pi spawn would ask the
         # policy to spin every shard 180 deg before it could dock, which is a
         # different (and much harder) task than learning to recognise a register
@@ -227,7 +237,7 @@ class MicroAssemblyEnv:
         self.perm = self._assign(self.poses())
         self.targets = self.lattice.sites[self.perm].copy()
         self._build_pairs()
-        self._update_contact_masks()
+        self._bind_welds()
         self._obs_cache = None
         return self.obs()
 
@@ -307,14 +317,36 @@ class MicroAssemblyEnv:
 
     # ------------------------------------------------------------- welds/groups
     def _deactivate_all_welds(self) -> None:
-        for eq in self.eq_id.values():
+        for eq in range(self.n_welds):
             self.data.eq_active[eq] = 0
             self.model.eq_data[eq, 10] = 1.0     # torquescale
+
+    def _bind_welds(self) -> None:
+        """Point weld slot k at the body pair of planned dock ``self.pairs[k]``."""
+        for k, (i, j, _off) in enumerate(self.pairs):
+            self.pair_eq[(i, j)] = k
+            self.model.eq_obj1id[k] = self.body_ids[i]
+            self.model.eq_obj2id[k] = self.body_ids[j]
+
+    def _weld_slot(self, i: int, j: int) -> int:
+        """Weld slot for pair (i, j); allocates a free slot if it is not planned."""
+        key = (min(i, j), max(i, j))
+        eq = self.pair_eq.get(key)
+        if eq is None:
+            used = set(self.pair_eq.values())
+            free = [s for s in range(self.n_welds) if s not in used]
+            if not free:
+                raise RuntimeError("out of weld slots: raise n_welds")
+            eq = free[0]
+            self.pair_eq[key] = eq
+            self.model.eq_obj1id[eq] = self.body_ids[key[0]]
+            self.model.eq_obj2id[eq] = self.body_ids[key[1]]
+        return eq
 
     def _weld(self, i: int, j: int) -> None:
         """Freeze the pair's current relative pose into its weld and activate it."""
         key = (min(i, j), max(i, j))
-        eq = self.eq_id[key]
+        eq = self._weld_slot(i, j)
         p3 = self.poses3()
         pose = self.poses()
         d = p3[j] - p3[i]
@@ -330,8 +362,9 @@ class MicroAssemblyEnv:
 
     def _unweld(self, m: int) -> None:
         for key in [k for k in self.welded if m in k]:
-            self.data.eq_active[self.eq_id[key]] = 0
+            self.data.eq_active[self.pair_eq[key]] = 0
             self.welded.discard(key)
+            self.pair_eq.pop(key, None)        # free the slot for a later latch
 
     def _rebuild_clusters(self) -> None:
         parent = list(range(self.n))
@@ -363,28 +396,6 @@ class MicroAssemblyEnv:
             )
         self.clusters = clusters
         self.cluster_of = {m: idx for idx, c in enumerate(clusters) for m in c.members}
-        self._update_contact_masks()
-
-    def _update_contact_masks(self) -> None:
-        """One contact group per welded cluster, one per free shard.
-
-        Members of a cluster must not collide with each other (the weld owns that
-        relationship) but must collide with everything else, including the floor.
-        """
-        group = -np.ones(self.n, dtype=int)
-        for idx, cluster in enumerate(self.clusters):
-            group[cluster.members] = idx
-        nxt = len(self.clusters)
-        for i in range(self.n):
-            if group[i] < 0:
-                group[i] = nxt
-                nxt += 1
-        for i in range(self.n):
-            bit = 1 << int(group[i])
-            self.model.geom_contype[self.geom_ids[i]] = bit
-            self.model.geom_conaffinity[self.geom_ids[i]] = 0x7FFFFFFF & ~bit
-        if nxt >= FLOOR_BIT:  # pragma: no cover - only if n grows past 15 modules
-            raise RuntimeError("too many contact groups for the bitmask")
 
     # ------------------------------------------------------------------ docks
     def _update_docks(self) -> list[tuple[int, int]]:
@@ -480,7 +491,7 @@ class MicroAssemblyEnv:
         return 1000.0 * float(np.sqrt(np.mean(np.sum(err ** 2, axis=1))))
 
     def formed(self) -> bool:
-        return self.dock_fraction() >= 0.99 and self.rms_error_mm() < 12.0
+        return self.dock_fraction() >= 0.99 and self.rms_error_mm() < self.cfg.formed_rms_mm
 
     # ---------------------------------------------------------- observations
     def obs(self) -> np.ndarray:
@@ -505,30 +516,34 @@ class MicroAssemblyEnv:
                 vel[:, 2] / max(cfg.v_max_z, 1e-6),
                 vel[:, 3] / cfg.yaw_max,
                 np.full(self.n, t_left),
+                np.full(self.n, self.dock_fraction()),
             ],
             axis=1,
         )
 
-        rel = p3[:, None, :] - p3[None, :, :]
-        rel_yaw = wrap_angle(pose[:, None, 2] - pose[None, :, 2])
-        latched = np.zeros((self.n, self.n))
-        for i, j in self.welded:
-            latched[i, j] = latched[j, i] = 1.0
-        pairs = np.stack(
-            [
-                rel[..., 0] / cfg.pitch,
-                rel[..., 1] / cfg.pitch,
-                rel[..., 2] / cfg.pitch,
-                np.cos(rel_yaw),
-                np.sin(rel_yaw),
-                latched,
-            ],
-            axis=-1,
-        )
-        keep = ~np.eye(self.n, dtype=bool)
-        pairs = pairs[keep].reshape(self.n, self.obs_pair * (self.n - 1))
+        # fixed-size local view: the K nearest other modules, so every module sees
+        # the same number of neighbours whatever the swarm size
+        n = self.n
+        K = self.k_neighbours
+        k_use = min(K, n - 1)
+        feats = np.zeros((n, K, self.obs_pair), dtype=np.float32)
+        if k_use > 0:
+            latched = np.zeros((n, n), dtype=np.float32)
+            for i, j in self.welded:
+                latched[i, j] = latched[j, i] = 1.0
+            dist = np.linalg.norm(p3[:, None, :] - p3[None, :, :], axis=2)
+            dist[np.arange(n), np.arange(n)] = np.inf
+            idx = np.argpartition(dist, k_use - 1, axis=1)[:, :k_use]
+            rel = p3[None, idx, :] - p3[:, None, :]          # neighbour minus self
+            rel_yaw = wrap_angle(pose[None, idx, 2] - pose[:, None, 2])
+            feats[:, :k_use, 0] = rel[..., 0] / cfg.pitch
+            feats[:, :k_use, 1] = rel[..., 1] / cfg.pitch
+            feats[:, :k_use, 2] = rel[..., 2] / cfg.pitch
+            feats[:, :k_use, 3] = np.cos(rel_yaw)
+            feats[:, :k_use, 4] = np.sin(rel_yaw)
+            feats[:, :k_use, 5] = latched[np.arange(n)[:, None], idx]
 
-        obs = np.concatenate([base, pairs], axis=1).astype(np.float32)
+        obs = np.concatenate([base, feats.reshape(n, K * self.obs_pair)], axis=1).astype(np.float32)
         self._obs_cache = obs
         return obs
 
