@@ -31,18 +31,22 @@ SITE = "#2b3547"
 TEXT = "#8f9db3"
 
 
-# The microbot: a central ball, then on each side a rounded bulb seated in the
-# ball carrying a tapered octagonal prism with a rounded nose (proportions match
-# the mesh in web/stage.js, all as fractions of the 30 mm module so the plan
-# view and the 3D view agree).
-BALL_R = 0.210          # ball radius (the widest part of the bot)
-BULB_R = 0.150          # rounded arm base seated in the ball socket
-BULB_X = 0.215          # ...its centre
-PRISM_S0 = 0.270        # prism root, at the face of the bulb
-PRISM_S1 = 0.455        # prism tip, where the rounded nose starts
-PRISM_W0 = 0.160        # prism half-width at the root (corner)
-PRISM_W1 = 0.062        # ...and at the tip (corner)
-NOSE_R = 0.062          # rounded nose radius
+# The microbot: a single central ball (the connector, diameter = the module
+# pitch, 12.6 mm) and two arms on opposite sides of the ball, at 90 degrees to
+# the +/-X docking faces.  Each arm is a rounded bulb seated in the ball, a
+# tapered octagonal prism 50% longer than the film shard's, and a rounded nose.
+# Every constant is a fraction of the ball diameter (``size``), and the 3D view
+# in web/stage.js uses the same numbers.
+BALL_R = 0.500          # ball radius = half the lattice pitch (6.3 mm)
+BULB_R = 0.357          # rounded arm base seated in the ball socket (4.5 mm)
+BULB_OFF = 0.512        # ...its centre (6.45 mm from the ball centre)
+ROOT_OFF = 0.643        # prism root, at the face of the bulb (8.1 mm)
+TIP_OFF = 1.732         # arm tip / nose centre (21.83 mm = 1.5x the old arm)
+R0 = 0.381              # prism half-width at the root, corner (4.8 mm)
+R1 = 0.148              # ...and at the tip (1.86 mm)
+SEAM_R = 0.355          # latch seam ring radius (4.47 mm)
+SEAM_OFF = 0.576        # ...and its distance from the ball centre (7.26 mm)
+SEAM_TUBE = 0.0095      # seam ring tube radius (0.12 mm)
 
 
 def _circle(radius: float, n: int = 28) -> np.ndarray:
@@ -50,13 +54,23 @@ def _circle(radius: float, n: int = 28) -> np.ndarray:
     return np.stack([radius * np.cos(ang), radius * np.sin(ang)], axis=1)
 
 
-def _prism_quad(centre: np.ndarray, yaw: float, side: float, size: float) -> np.ndarray:
-    """Plan silhouette of one tapered octagonal prism, in body frame then rotated."""
-    s0, s1 = side * PRISM_S0 * size, side * PRISM_S1 * size
-    w0, w1 = PRISM_W0 * size, PRISM_W1 * size
-    pts = np.array([[s0, -w0], [s1, -w1], [s1, w1], [s0, w0]])
+def _rot(points: np.ndarray, yaw: float) -> np.ndarray:
     c, s = np.cos(yaw), np.sin(yaw)
-    return pts @ np.array([[c, s], [-s, c]]) + centre
+    return points @ np.array([[c, s], [-s, c]])
+
+
+def _local_pose(pose3: np.ndarray, yaw: float) -> np.ndarray:
+    """A relative 3D offset expressed in the body frame of a module."""
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.array([c * pose3[0] + s * pose3[1], -s * pose3[0] + c * pose3[1], pose3[2]])
+
+
+def _prism_quad(centre: np.ndarray, yaw: float, side: float, size: float) -> np.ndarray:
+    """Plan silhouette of one tapered octagonal prism, along local +-Y."""
+    s0, s1 = side * ROOT_OFF * size, side * TIP_OFF * size
+    w0, w1 = R0 * size, R1 * size
+    pts = np.array([[-w0, s0], [w0, s0], [w1, s1], [-w1, s1]])
+    return _rot(pts, yaw) + centre
 
 
 def _axes(ax, lim: float) -> None:
@@ -68,6 +82,26 @@ def _axes(ax, lim: float) -> None:
     ax.set_yticks([])
     for spine in ax.spines.values():
         spine.set_visible(False)
+
+
+def _stowed_arms(env: MicroAssemblyEnv) -> dict[int, set[int]]:
+    """Which arms (local +Y = +1, -Y = -1) are stowed because a ball is docked there.
+
+    Two balls dock side by side at one pitch.  If a module has a latched
+    neighbour along its local +-Y, an arm pointing that way would pass through
+    the neighbour, so the arm retracts (stows) for dense lattices.
+    """
+    out: dict[int, set[int]] = {i: set() for i in range(env.n)}
+    pitch = env.cfg.pitch
+    p3 = env.poses3()
+    pose = env.poses()
+    for i, j in env.welded:
+        for a, b in ((i, j), (j, i)):
+            loc = _local_pose(p3[b] - p3[a], float(pose[a, 2]))
+            if (abs(loc[0]) < 0.35 * pitch and abs(loc[2]) < 0.35 * pitch
+                    and abs(abs(loc[1]) - pitch) < 0.35 * pitch):
+                out[a].add(1 if loc[1] > 0 else -1)
+    return out
 
 
 def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
@@ -102,16 +136,25 @@ def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
         )
 
     latched_modules = {m for pair in env.welded for m in pair}
+    stowed = _stowed_arms(env)
     size = env.cfg.module_size
     for i in range(env.n):
         gripping = i in latched_modules
         high = float(env.z[i]) > 0.5 * env.cfg.pitch
         centre = pose[i, :2]
         edge = GRIP if gripping else (EDGE_HI if high else EDGE)
-        # on each side: octagonal taper, rounded nose, then the bulb it sits on
-        a = pose[i, 2]
+        # on each side (local +-Y): bulb, octagonal taper, rounded nose, seam
+        a = float(pose[i, 2])
         c, s = np.cos(a), np.sin(a)
         for side in (-1.0, 1.0):
+            if int(side) in stowed.get(i, ()):
+                continue            # ball docked along this arm axis: stowed
+            # the arm's prism axis unit vector (local +-Y rotated by yaw)
+            ux, uy = -s * side, c * side
+
+            def at(dist: float) -> tuple[float, float]:
+                return centre[0] + ux * dist * size, centre[1] + uy * dist * size
+
             ax.add_patch(
                 Polygon(
                     _prism_quad(centre, a, side, size),
@@ -123,10 +166,11 @@ def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
                     zorder=2,
                 )
             )
-            for dist, rad in ((BULB_X, BULB_R), (PRISM_S1, NOSE_R)):
+            for dist, rad in ((BULB_OFF, BULB_R), (TIP_OFF, R1)):
+                bx, by = at(dist)
                 ax.add_patch(
                     Circle(
-                        (centre[0] + side * dist * size * c, centre[1] + side * dist * size * s),
+                        (bx, by),
                         rad * size,
                         facecolor=MODULE_HI if high else MODULE,
                         edgecolor=edge,
@@ -135,7 +179,18 @@ def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
                         zorder=2.2,
                     )
                 )
-        # the ball in the middle, drawn over the arm roots
+            # latch seam: a tick across the bulb where the taper starts
+            sx, sy = at(SEAM_OFF)
+            w = SEAM_R * size
+            ax.plot(
+                [sx + w * c, sx - w * c],
+                [sy + w * s, sy - w * s],
+                color=GRIP if gripping else EDGE,
+                lw=1.0,
+                alpha=0.85 if gripping else 0.35,
+                zorder=4,
+            )
+        # the ball in the middle (the connector), drawn over the arm roots
         ax.add_patch(
             Circle(
                 centre,
@@ -147,19 +202,6 @@ def draw_frame(ax, env: MicroAssemblyEnv, lim: float = 0.16) -> None:
                 zorder=3,
             )
         )
-        # latch seam: a short tick on the bulb where the taper starts
-        for side in (-1.0, 1.0):
-            px = centre[0] + side * (PRISM_S0 - 0.028) * size * c
-            py = centre[1] + side * (PRISM_S0 - 0.028) * size * s
-            w = 0.149 * size
-            ax.plot(
-                [px + w * -s, px + w * s],
-                [py + w * c, py - w * c],
-                color=GRIP if gripping else EDGE,
-                lw=1.0,
-                alpha=0.85 if gripping else 0.35,
-                zorder=4,
-            )
 
     frac = env.dock_fraction()
     ax.text(
