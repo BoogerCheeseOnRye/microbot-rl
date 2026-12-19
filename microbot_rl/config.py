@@ -1,10 +1,11 @@
 """Configuration for the microbot self-assembly environment and PPO training.
 
-The module is a 30 mm shard with three axes of thrust plus yaw (4 DOF), solid
-against the floor and against every other shard, and ten docking faces (four
-sides, top, bottom) that latch when two faces meet in register.  Keep this file
-as the single source of truth for the sim -> CAD/PCB handover: every mechanical
-number the sim assumes lives here.
+A module is a 12.6 mm ball cell with three axes of thrust plus yaw (4 DOF).  The
+central sphere is the connector: two modules dock when their balls touch, so the
+lattice pitch in x, y and z is the ball diameter (12.6 mm).  Balls are solid
+against the floor and against every other ball; up to six neighbours (plus and
+minus x, y, z) can latch.  Keep this file as the single source of truth for the
+sim -> CAD/PCB handover: every mechanical number the sim assumes lives here.
 """
 
 from __future__ import annotations
@@ -16,12 +17,11 @@ from dataclasses import asdict, dataclass, field
 class EnvConfig:
     # --- geometry -----------------------------------------------------------
     shape: str = "block6"          # lattice target, see microbot_rl/lattice.py
-    module_size: float = 0.030     # 30 mm across (metres)
-    module_height: float = 0.0126  # ...but only 12.6 mm thick: the bot is a flat shard, and
-                                   # the body has to be that thick or it rests in mid-air
+    module_size: float = 0.0126    # 12.6 mm ball cell (metres): the sphere is the connector
+    module_height: float = 0.0126  # ball diameter: a module is one ball tall and wide
     thrust_acc: float = 20.0       # m/s^2 of lift at full vertical command (0 = thrusters off)
-    pitch: float = 0.030           # centre-to-centre spacing when docked
-    module_density: float = 1400.0  # kg/m^3 -> ~38 g per module
+    pitch: float = 0.0126          # centre-to-centre spacing when two balls touch
+    module_density: float = 1400.0  # kg/m^3 -> ~1.5 g 12.6 mm ball (the arms are visual)
 
     # --- physics ------------------------------------------------------------
     dt: float = 1.0 / 240.0        # 240 Hz MuJoCo step
@@ -43,20 +43,22 @@ class EnvConfig:
     v_max_z: float = 0.12          # m/s vertical speed demand
 
     # --- magnets / docking --------------------------------------------------
-    magnet_force: float = 0.12     # N peak attraction on approach
-    mag_reach: float = 0.014       # m beyond contact where the field bites
-    dock_tol: float = 0.015        # m magnet capture radius; contact stops an approach at
-                                   # ~13 mm, so a tighter window means nothing ever latches
-    dock_angle: float = 0.30       # rad (~17 deg) yaw window to latch
-    cling_reach: float = 0.048     # m, a module can haul itself up a neighbour inside this
-    dock_tol_z: float = 0.006      # m height window for a vertical (stacked) dock
+    magnet_force: float = 0.010    # N peak attraction on approach (ball is ~1.5 g)
+    mag_reach: float = 0.006       # m beyond contact where the field bites (~pitch / 2)
+    dock_tol: float = 0.0055       # m capture radius (0.44 pitch); stays under pitch / 2
+                                   # so a ball can never latch to the wrong neighbour
+    dock_angle: float = 0.35       # rad (~20 deg) yaw window to latch
+    cling_reach: float = 0.020     # m, a module can haul itself up a neighbour inside this
+    dock_tol_z: float = 0.004      # m height window for a vertical (ball-on-ball) dock
+    formed_rms_mm: float = 5.0     # rms slot error below which a full dock counts as formed
 
     # --- walking (microbot_rl/walk.py) --------------------------------------
-    walk_goal: float = 0.07        # m, centroid has to travel this far
+    walk_goal: float = 0.06        # m, centroid has to travel this far (~5 ball pitches)
     walk_max_free: int = 1         # latch controller releases one module at a time
 
-    # --- episode ------------------------------------------------------------
-    spawn_radius: float = 0.10     # m, modules start on a ring around the shape
+    # --- episode / observations ----------------------------------------------
+    spawn_radius: float = 0.06     # m, modules start on a ring around the shape (grows with n)
+    obs_neighbours: int = 7        # K nearest modules in every observation: fixed size for any n
 
     # --- output -------------------------------------------------------------
     render_fps: int = 120          # video + 3D scene playback rate
