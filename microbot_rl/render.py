@@ -299,11 +299,14 @@ def export_scene(
         action = policy_fn(obs, t)
         obs, _, done, _ = env.step(action)
         if t % every == 0 or done:
+            act = getattr(env, "last_action", None)
             frames.append(
                 {
                     "m": [[round(float(v), 5) for v in p] for p in env.poses()],
                     "z": [round(float(v), 5) for v in env.z],
                     "w": sorted([int(i), int(j)] for i, j in env.welded),
+                    "a": ([[round(float(v), 3) for v in row[:4]] for row in act]
+                          if act is not None else []),
                 }
             )
         if done:
