@@ -1,0 +1,1 @@
+Run python -m microbot_rl.app first, then python -m microbot_rl.pages.
