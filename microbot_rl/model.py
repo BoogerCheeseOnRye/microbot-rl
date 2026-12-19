@@ -4,7 +4,7 @@ Each module is a 4-DOF ball cell: slide-x, slide-y, slide-z and hinge-yaw.  That
 is the smallest set that gives it the mobility the film's microbots have -- it can
 translate in every direction and spin about the vertical, while staying
 axis-aligned so the lattice is exact.  The collision shape is the central sphere
-itself: a 12.6 mm ball, the diameter of the connector, so two docked balls touch
+itself: a 25 mm ball (build baseline), the diameter of the connector, so two docked balls touch
 exactly at one pitch in x, y and z and a ball never wedges on a neighbour's edge.
 
 Unlike the earlier planar model, **contacts are on**: the floor collides with
@@ -70,7 +70,7 @@ def build_xml(cfg: EnvConfig, n: int, n_welds: int | None = None) -> str:
       <joint name="m{i}_y" type="slide" axis="0 1 0"/>
       <joint name="m{i}_z" type="slide" axis="0 0 1" damping="0.05"/>
       <joint name="m{i}_yaw" type="hinge" axis="0 0 1" damping="0.00002"
-             armature="0.0000006"/>
+             armature="0.0000001"/>
       <geom name="m{i}_g" type="sphere" size="{half}"
             density="{cfg.module_density}" rgba="0.12 0.13 0.17 1"
             friction="{cfg.bond_friction} 0.005 0.0001"
