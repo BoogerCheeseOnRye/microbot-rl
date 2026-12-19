@@ -16,9 +16,9 @@ Three rules make it finish every shape on every seed:
 * **Aim at the real neighbour.**  The aim point of a module is the lattice
   register measured from ONE neighbour that is already welded (or already on
   station), not from its nominal slot.  A finished cluster can sit a fraction of
-  a millimetre off the nominal centre; aligning to the real ball puts this link
-  exactly on its register, and the other links of the slot are then closed by
-  the loop rule, which accepts the small bend the welds built into the cluster.
+a millimetre off the nominal centre; aligning to the real ball puts this link
+exactly on its register, and the other links of the slot are then closed by
+the loop rule, which accepts the small bend the welds built into the cluster.
   The planar aim servo is stiff (full drive GH * pitch from the aim) so the
   magnets that pull towards the other neighbours' registers cannot hold the
   ball off it; a small breakaway push (PUSH) gets it past floor friction.
@@ -546,8 +546,9 @@ def main() -> None:
     env, policy = env_and_policy(shape)
     obs = env.reset(seed=7)
     for _ in range(env.cfg.max_steps):
-        obs, _, done, env_info = env.step(policy(obs)) if False else (obs, 0, False, None)
-        break
+        obs, _, done, _ = env.step(policy(obs))
+        if done:
+            break
     print(f"{shape}: docked {env.dock_fraction():.2f} rms {env.rms_error_mm():.1f}mm "
           f"formed {env.formed()}")
 
