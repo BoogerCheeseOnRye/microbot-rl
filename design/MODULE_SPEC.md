@@ -12,8 +12,9 @@ otherwise the policy learns a robot you are not building.
 | Module size | 30 mm across × **12.6 mm thick** (flat shard: the collision body matches the art, so it rests on the floor and stacks on its real thickness) | `EnvConfig.module_size`, `EnvConfig.module_height` |
 | Lattice pitch | 30 mm centre-to-centre when latched | `EnvConfig.pitch` |
 | Mass | ~38 g (`density 1400 kg/m³`) | `EnvConfig.module_density` |
-| Chassis | a **ball joint** in the middle with a **tapered octagonal arm on two opposite sides**. Proportions taken off the film still of Hiro's bot in the petri dish: **2.4 : 1 length to width**, ball Ø 12.6 mm (the widest part), arm roots 11.1 mm across at the ball, tips 6.6 mm across at ±14.6 mm, ringed collar where each arm meets the ball. Octagon flats face the lattice axes. We scale the bot to the 30 mm cell (film bots are ~1.5 in) | `web/stage.js`, `render.py` |
-| Arms | each octagonal taper is a **separate part hung on the ball**, not fused to it: it swivels about the ball in two axes (yaw ±26°, pitch ±14° at full travel) and slides axially up to **3 mm** out of the ball socket, retained by a collar so it can move apart without detaching. A latched arm retracts and locks; a free arm sits open. In the viewer the pose is driven by rollout state (free vs welded, plus speed) — the collision body stays the cell, so articulation can never make two bots clip | `web/stage.js` (`buildBot`, `setFrame`) |
+| Chassis | a **ball joint** in the middle with an **arm on two opposite sides**. Each arm is a rounded **bulb** (Ø 9 mm) seated in the ball, carrying a **tapered octagonal prism** (9.6 mm across corners at the base, 3.7 mm at the tip) with a rounded nose; tips at ±14.8 mm, so overall **2.4 : 1 length to width**, ball Ø 12.6 mm (the widest part). Shape reference: the film still of Hiro's bot in the petri dish and the printed model at MakerWorld 64069 (visual reference only, no files copied). Octagon flats face the lattice axes. Everything fits in the 30 mm x 12.6 mm cell (film bots are ~1.5 in) | `web/stage.js`, `render.py` |
+| Arms | each bulb-and-taper arm is a **separate part hung on the ball**, not fused to it: it swivels about the ball in two axes (yaw ±26°, pitch ±14° at full travel) and slides axially up to **3 mm** out of the ball socket; the bulb stays engaged in the socket at full travel (1.4 mm overlap), so the arm can move apart without detaching. A latched arm retracts and locks; a free arm sits open. In the viewer the pose is driven by rollout state (free vs welded, plus speed) — the collision body stays the cell, so articulation can never make two bots clip | `web/stage.js` (`buildBot`, `setFrame`) |
+| Heads | the lead bot of each docked group wears a round face disc on top of its ball (yellow happy; red angry for a second group), after the printed heads. Single bots stay plain black. Art only: no physics effect | `web/stage.js` (`faceTexture`, `setFrame`) |
 | Docking faces | the flat prism tips (2 opposed) plus the shell; the lattice uses 6 directions (±x, ±y, ±z) | `Lattice.adjacent` |
 | Latch tolerance | 8 mm in-plane, 6 mm in height, ~17° yaw before it grabs | `dock_tol`, `dock_tol_z`, `dock_angle` |
 | Magnetic reach | 14 mm beyond contact | `mag_reach` |
@@ -22,11 +23,12 @@ otherwise the policy learns a robot you are not building.
 | Floor friction | µ ≈ 0.20 | `floor_friction` |
 | Shard-on-shard friction | µ ≈ 0.05 (smooth shell, a jam slides out) | `bond_friction` |
 
-The prisms are the connectors: their tips are the two faces a neighbour latches onto,
-and the ball between them is the joint and the widest part of the bot, so a docked chain reads as a
-run of faceted capsules. Because the whole chassis is drawn inside the 30 mm collision
-box, the silhouette never enters a neighbour even though the physics body is a simple
-box — contacts and the picture agree.
+The arm noses are the connectors: their flat tips are the two faces a neighbour
+latches onto, and the ball between them is the joint and the widest part of the bot,
+so a docked chain reads as a run of balls linked by tapered blades. Because the whole
+chassis is drawn inside the 30 mm collision box, the silhouette never enters a
+neighbour even though the physics body is a simple box — contacts and the picture
+agree.
 
 ## Actuation / power
 
@@ -83,10 +85,10 @@ passive and latching is automatic in register. A coil per face would let a modul
 
 ## What the sim does not model yet
 
-- Collisions between modules (they can pass through each other),
-- stacking / 3-D structures (everything is planar),
+- release of a latched weld (latching is one-way),
 - magnet hysteresis and the energy of latching,
+- dynamic arm articulation: the arm swing and slide in the viewer are driven by
+  rollout state; the collision body is one cell,
 - module-to-module packet loss.
 
-Those are the next three environment upgrades, in that order. See the roadmap in the
-top-level README.
+See the top-level README for the honest status of the policies.
