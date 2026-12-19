@@ -6,8 +6,9 @@ Episode shape (the Microduck-style loop, one env, many agents):
     ...      -> shards latch into the target lattice and weld into rigid clusters
     done     -> after ``max_steps`` control ticks
 
-Each module is a 4-DOF ball cell with **real contacts**: it drives on the floor,
-it can thrust upwards, and it cannot pass through the floor, through another free
+Each module is a 4-DOF ball cell with **real contacts**: it drives on the floor
+by planar arm traction, it cannot thrust upwards (the ground-only baseline has no
+vertical authority), and it cannot pass through the floor, through another free
 module or through a latched cluster.  The **central sphere is the connector**: two
 modules dock when their balls touch (centre distance = ball diameter = pitch), so
 a module can latch to up to six neighbours (+/-x, +/-y, +/-z).  Docking is a rigid
@@ -20,9 +21,10 @@ Modelling decisions worth knowing about:
 * The planar servo is an inertia-scaled acceleration demand, not a plain
   velocity gain.  A 25 mm ball is ~12.3 g with a small yaw inertia, so a single
   gain for both is unstable at a 5 ms step.
-* Vertical motion is a **thrust force** (``vz`` commands acceleration, no gravity
-  compensation), so an idle module falls and rests on the floor or on whatever is
-  under it.  ``acc_max_z`` is well above gravity so a module can climb and hover.
+* The baseline is ground-only: arm traction applies only while the ball is
+  within ``arm_ground_tol`` of the floor, there is no vertical force, and ``vz``
+  is ignored.  An airborne ball can only fall back under gravity.  The legacy
+  thruster branch remains behind ``arm_drive=False`` for old tests.
 * Latched clusters are welded at the pose the physics reached: the magnets and
   contacts bring the balls together and the latch only freezes that pose.  There
   is no teleport snap and no per-cluster contact bitmask.
@@ -69,7 +71,7 @@ class Cluster:
 class MicroAssemblyEnv:
     """Planar-with-height magnetic self-assembly. Deterministic, stochastic spawn."""
 
-    lock_docked_thrusters = False   # the walker turns this on
+    lock_docked_thrusters = False   # legacy thruster branch only; ignored in arm_drive
 
     def __init__(
         self,
@@ -253,41 +255,50 @@ class MicroAssemblyEnv:
         a = np.clip(np.asarray(action, dtype=np.float64).reshape(self.n, self.act_dim), -1.0, 1.0)
         self.last_action = a.copy()
 
-        # 1. thrusters.  Planar and yaw are velocity servos (inertia-scaled so the
-        #    tiny yaw axis stays stable).  Vertical is a real thrust force: a_z is the
-        #    fraction of the lift budget, so 0 means thrusters off and gravity takes
-        #    over (an idle module sits on the floor).  Rotors spin up and down with
-        #    first-order lag (thrust_tau), and planar + vertical pull from one shared
-        #    force budget, so the 2D/3D thrust vector is clipped to thrust_acc.
+        # 1. actuation.  The ground-only baseline is arm traction: arms row
+        #    against the floor and can only push while the module is grounded.
+        #    There is no vertical force, so gravity keeps every free module on
+        #    the floor; the z action is ignored.  (The legacy thruster branch is
+        #    kept for old checkpoints/tests with arm_drive=False.)
         ctrl = np.stack(
             [a[:, 0] * cfg.v_max, a[:, 1] * cfg.v_max,
-             np.clip(a[:, 2], 0.0, 1.0) * cfg.v_max_z, a[:, 3] * cfg.yaw_max], axis=1
+             (np.zeros(self.n) if cfg.arm_drive
+              else np.clip(a[:, 2], 0.0, 1.0) * cfg.v_max_z),
+             a[:, 3] * cfg.yaw_max], axis=1
         )
         vel = self.velocities()
         acc = np.clip((ctrl - vel) / cfg.servo_tau, -self.acc_limit, self.acc_limit)
         qfrc = self.dof_inertia * acc
-        az = np.clip(a[:, 2], 0.0, 1.0)
-        if cfg.thrust_tau > 0.0:
-            alpha = 1.0 - math.exp(-self.dt_ctrl / cfg.thrust_tau)
-            self.thrust_state = self.thrust_state + (az - self.thrust_state) * alpha
+        if cfg.arm_drive:
+            self.thrust_state[:] = 0.0
+            qfrc[:, 2] = 0.0
+            # arms lose the floor the moment a ball is lifted by a contact;
+            # a grounded ball can drive, an airborne one can only fall back
+            grounded = self.z <= cfg.arm_ground_tol
+            qfrc[~grounded] = 0.0
         else:
-            self.thrust_state = az.copy()
-        qfrc[:, 2] = self.mass * cfg.thrust_acc * self.thrust_state
-        plan_f = np.linalg.norm(qfrc[:, :2], axis=1)
-        tot_f = np.sqrt(plan_f ** 2 + qfrc[:, 2] ** 2)
-        budget = self.mass * cfg.thrust_acc
-        over = tot_f > budget
-        scale = np.ones(self.n)
-        scale[over] = budget[over] / tot_f[over]
-        qfrc[:, :2] *= scale[:, None]
-        qfrc[:, 2] *= scale
-        # no controller may fly a module off into the room: a module well above its slot
-        # has its lift cut and drops back under gravity
-        adrift = (self.z - self.targets[:, 2]) > 2.5 * cfg.pitch
-        qfrc[adrift, 2] = 0.0
-        if self.lock_docked_thrusters:
-            for cluster in self.clusters:
-                qfrc[cluster.members] = 0.0
+            az = np.clip(a[:, 2], 0.0, 1.0)
+            if cfg.thrust_tau > 0.0:
+                alpha = 1.0 - math.exp(-self.dt_ctrl / cfg.thrust_tau)
+                self.thrust_state = self.thrust_state + (az - self.thrust_state) * alpha
+            else:
+                self.thrust_state = az.copy()
+            qfrc[:, 2] = self.mass * cfg.thrust_acc * self.thrust_state
+            plan_f = np.linalg.norm(qfrc[:, :2], axis=1)
+            tot_f = np.sqrt(plan_f ** 2 + qfrc[:, 2] ** 2)
+            budget = self.mass * cfg.thrust_acc
+            over = tot_f > budget
+            scale = np.ones(self.n)
+            scale[over] = budget[over] / tot_f[over]
+            qfrc[:, :2] *= scale[:, None]
+            qfrc[:, 2] *= scale
+            # no controller may fly a module off into the room: a module well above
+            # its slot has its lift cut and drops back under gravity
+            adrift = (self.z - self.targets[:, 2]) > 2.5 * cfg.pitch
+            qfrc[adrift, 2] = 0.0
+            if self.lock_docked_thrusters:
+                for cluster in self.clusters:
+                    qfrc[cluster.members] = 0.0
         self.data.qfrc_applied[self.dof_adr] = qfrc
 
         p3 = self.poses3()  # pre-integration poses, used by the magnet field
