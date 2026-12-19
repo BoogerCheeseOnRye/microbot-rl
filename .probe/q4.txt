@@ -1,3 +1,0 @@
-Run it:
-
-    python -m microbot_rl.app
