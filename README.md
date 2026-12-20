@@ -7,19 +7,24 @@ three.js app.
 **Live 3D lab:** https://boogercheeseonrye.github.io/microbot-rl/ - open it in a
 browser, press Walk, and watch the recorded ground rollout play in 3D.
 
-**Status: the old multi-module block6 training is retired.** The live app now has
-one task: Walk with one 25 mm module whose two arms are real hinged MuJoCo bodies.
-The old block6 checkpoint and Assemble demo were removed from the app. The earlier
+**Status: the old multi-module block6 training is retired.** The live app has
+two tasks, both with one 25 mm module whose two arms are real hinged MuJoCo
+bodies: **Walk** (row on the floor to a goal) and **Course** (row around two
+posts, climb two 3 mm steps and stop on a 6 mm platform). The old block6
+checkpoint and Assemble demo were removed from the app. The earlier
 thruster/flight plant is also retired: this plant has no thrusters, no vertical
 actuator and no lift force.
 
-The live Walk recording uses a **PPO policy trained on the corrected 86.6 mm
-arms** (`checkpoints/single_walk_v2.pt`, snapshot 300). It was selected on
-validation seeds 200-239, then compared with the scripted row on fresh seeds
-400-499: the PPO policy reaches the goal on 100/100 fresh seeds against 94/100
-for the scripted row, so it is the live policy. The old PPO checkpoint
-(`checkpoints/single_walk.pt`) was trained on the earlier short-arm shape
-(21.8 mm reach) and is retired.
+The live Walk recording uses a **PPO policy retrained on the corrected 86.6 mm
+arms with a capped arm press** (`checkpoints/single_walk_v3.pt`, snapshot 350).
+The earlier PPO policy (`single_walk_v2.pt`) won by hopping up to 2.15 mm off the
+floor and gliding on the smooth ball shell; it is retired. The new policy never
+lifts the ball (max underside rise 0.22 mm on 100 fresh seeds, 0.065 mm in the
+app rollout) and keeps an arm tip on the floor for 78% of every episode. It was
+selected on validation seeds 200-239 only, then compared once with the scripted
+row on fresh seeds 400-499: it reaches the goal on 100/100 fresh seeds against
+94/100 for the scripted row and passes the grounded-row gate on all 100. The
+old short-arm checkpoint (`checkpoints/single_walk.pt`) is also retired.
 
 ## One module, physical arms, floor contact only
 
@@ -48,9 +53,21 @@ joint servos (yaw and pitch for each arm).
   stated here, not hidden.
 - **No levitation mechanism:** there is no vertical motor, no thruster and no
   external force. A quick arm push can bounce the ball by a small amount;
-  gravity pulls it back at once. The live PPO policy pushes off once per run and
-  rises at most 2.15 mm off the floor (1.68 mm in the live app rollout), then
-  drops back and slides to the goal.
+  gravity pulls it back at once.
+- **Press cap (grounding by physics):** the most negative pitch action now maps
+  to `contact_pitch - press_limit` with `press_limit = 0.05 rad` instead of the
+  old joint limit of -0.55 rad. At that limit each tip presses with about 24 mN;
+  two tips give 48 mN, less than the 121 mN module weight, so the arms cannot
+  lift the ball. The scripted row still uses 0.04 rad of press. The Walk task
+  uses this cap. The Course task uses a separate config with a stronger press
+  (see below) because a capped press cannot climb even a 3 mm step.
+- **Grounded-row gate:** a policy only counts as a walker if every episode has
+  max underside height <= 0.35 mm, at least 25 ticks with an arm tip on the
+  floor (>= 15% of the episode), and repeated arm pushes: either >= 3 separate
+  contact phases (lift-and-row like the scripted gait) or >= 35% contact time
+  (continuous rowing without lifting the arms). A push-off-then-glide policy
+  fails this gate. The old hop-slide policy scores 3/40 gate passes on
+  validation under the capped press; the new policy scores 40/40.
 
 ## What was wrong in the old live page
 
@@ -86,46 +103,84 @@ stroke length is chosen from the goal error in the observation.
 `microbot_rl/train_single.py` trains PPO from scratch with no behaviour cloning.
 The live checkpoint came from:
 
-    PYTHONPATH=. .venv/bin/python -m microbot_rl.train_single --iters 450 --rollout 2048 --lr 5e-4 --out runs/single_walk_v2
+    PYTHONPATH=. .venv/bin/python -m microbot_rl.train_single --iters 350 --rollout 2048 --lr 5e-4 --out runs/single_walk_v3
 
-That run took 921,600 environment steps (about 9.5 minutes on 4 CPU threads).
-The validation-selected snapshot (iteration 300) was saved in half precision as
-`checkpoints/single_walk_v2.pt` and checked again on the fresh seeds.
+That run took 716,800 environment steps (about 8 minutes on 4 CPU threads).
+The retrain changed three things from the old hop-slide run: the capped press
+above (0.05 rad), a progress reward that only pays in full while an arm tip is
+on the floor (free gliding earns 0.15x), and an episode end with failure above
+0.7 mm underside height. Snapshot selection on validation seeds 200-239 uses the
+key (stance gate on all 40 seeds, reach, low error, few ticks). The selected
+snapshot (iteration 350) was saved in half precision (tensor cast only, no extra
+change; the half file was re-checked on fresh seeds) as
+`checkpoints/single_walk_v3.pt`.
 
 Measured results on the corrected single-module plant:
 
-| Policy | Seeds | Reach goal | Mean goal error | Mean time, all runs | Max underside height |
-|---|---|---|---|---|---|
-| Scripted row | validation 200-239 | 38/40 | 9.9 mm | 215 ticks (1.79 s) | 0.12 mm |
-| Scripted row | fresh 400-499 | 94/100 | 10.0 mm | 222 ticks (1.85 s) | 0.12 mm |
-| PPO snapshot 300 | validation 200-239 | 40/40 | 8.4 mm | 24.2 ticks (0.20 s) | 2.15 mm |
-| PPO snapshot 300 | fresh 400-499 | 100/100 | 8.6 mm | 24.7 ticks (0.21 s) | 2.15 mm |
-| PPO snapshot 300 | app seed 3 | reached | 9.25 mm | 24 ticks (0.20 s) | 1.68 mm |
+| Policy | Seeds | Reach goal | Mean goal error | Mean time, all runs | Max underside height | Arm contact |
+|---|---|---|---|---|---|---|
+| Scripted row | validation 200-239 | 38/40 | 9.9 mm | 215 ticks (1.79 s) | 0.12 mm | 62.7 ticks, 4.1 phases, 0.28 of run |
+| Scripted row | fresh 400-499 | 94/100 | 10.0 mm | 222 ticks (1.85 s) | 0.12 mm | 65.5 ticks, 4.3 phases, 0.28 of run |
+| PPO v3 (snapshot 350) | validation 200-239 | 40/40 | 9.15 mm | 60.3 ticks (0.50 s) | 0.21 mm | 46.9 ticks, 1 phase, 0.78 of run |
+| PPO v3 (snapshot 350) | fresh 400-499 | 100/100 | 9.44 mm | 60.0 ticks (0.50 s) | 0.22 mm | 47.0 ticks, 1 phase, 0.78 of run |
+| PPO v3 (snapshot 350) | app seed 3 | reached | 8.83 mm | 63 ticks (0.53 s) + 1.0 s settle | 0.065 mm | 167 of 183 frames |
+| Retired PPO v2 (hop-slide) | fresh 400-499 | 100/100 | 8.58 mm | 24.7 ticks (0.21 s) | 2.15 mm | 7.7 ticks, 1.9 phases |
 
-On the seeds it reaches, the scripted row averages 184 ticks (validation) and
-189 ticks (fresh).
+The grounded-row gate passed on 100/100 fresh seeds for PPO v3 and 100/100 for
+the scripted row; the retired v2 policy fails it (3/40 on validation under the
+capped press).
 
-How the two policies differ:
+How the two live Walk policies differ:
 
-- The scripted row keeps both tips pressing the floor and takes many short
-  strokes. The ball stays down (0.12 mm max) but moves slowly and misses 6 of
-  100 fresh seeds, mostly because the row pushes along +X only and cannot fix a
-  sideways (Y) error.
-- The PPO policy steers in X and Y from the goal error in its observation. In
-  the recorded app rollout it pushes hard once with both arms, rises at most
-  1.68 mm off the floor for about 7 ticks (0.06 s), falls back, and slides on
-  the smooth ball shell to the goal in 0.20 s. It touches the floor with an arm
-  in 7 of 24 frames. The 2.15 mm maximum rise on the 100 fresh seeds is a
-  push-off bounce, not a held lift: no motor, thruster or external force acts on
-  the ball, and gravity pulls it back each time. The ball still has no roll or
-  tip motion.
-- No training run was tuned on the fresh seeds. The snapshot was selected on
+- The scripted row lifts its arms every stroke: 4.1-4.3 contact phases per run
+  and floor contact for 28% of the run. It cannot correct a sideways (Y) error,
+  so it misses 6 of 100 fresh seeds.
+- The PPO v3 policy steers in X and Y from the goal error and rows with the arms
+  kept on the floor: the arm tips stay down (contact for 78% of the run, all
+  pushes in one long contact phase), the yaw joint sweeps back and forth about
+  5 times per goal (about 1.1 rad range), and the module moves steadily to the
+  goal in 0.50 s with no hop or glide. Its max underside rise is 0.22 mm on 100
+  fresh seeds (0.065 mm in the app rollout), against 0.12 mm for the scripted
+  row and 2.15 mm for the retired hop-slide policy. It does not lift its arms
+  between strokes, so the gate accepts it through the 35% contact-time rule
+  rather than the 3-phase rule.
+- No training or selection used the fresh seeds. The snapshot was selected on
   validation seeds 200-239 only, then measured once on seeds 400-499.
+- The Walk app clip is 0.53 s of rowing plus a 1.0 s settle (arms lowered onto
+  the floor at the goal), 1.52 s in total.
 
 The browser scene at `runs/scenes/walk.json` contains the actual ball pose and
 both actual arm directions from MuJoCo. The ball is drawn at
 `z + height/2` with its underside at the floor; arms are drawn from the same
 transform so there is no gap between ball, arm root and nose.
+
+## Obstacle course task (posts and steps)
+
+`microbot_rl/course.py` adds a second task on the same physical module. The
+scene has two 20 mm square posts (35 mm tall) staggered on opposite sides of the
+corridor, a 3 mm lower step and a 6 mm goal platform (two 3 mm risers in a row).
+The module starts on flat floor at x = 0, weaves around both posts, climbs the
+two steps and stops on the platform; the goal is 0.265 m from the start, about
+3.3 times the Walk distance.
+
+- **Controller:** a scripted waypoint gait, `CourseGait`, not a trained policy.
+  It rows toward the next waypoint with a small left/right sweep difference to
+  steer the yaw, turns in place with a pure yaw stroke (both arms sweep the same
+  way), and uses a strong 0.30 rad arm press on the stairs. The course config
+  allows up to 0.55 rad of press, because a press capped below the ball weight
+  cannot climb even a 3 mm riser (the ball just stops at the step edge).
+- **Result (seeds 3-12, 10 seeds):** 10/10 reach the goal, settled goal error
+  5.1 mm, 760 ticks (6.3 s), 14.8 contact phases per run. Up to x = 165 mm
+  (flat floor, before the climb press starts) the max underside rise is 0.10 mm;
+  the climb itself lifts the module up to 13.6 mm as the arms press hard to
+  mount each riser. After a 1 s settle tail the module rests on the 6 mm
+  platform (last frame z = 6.0 mm).
+- **Honest limit:** the course is a scripted demonstration of the same physical
+  plant, not a PPO policy. PPO is trained for the flat-floor Walk task only; no
+  course PPO was trained. The posts and steps are real MuJoCo collision boxes,
+  the arms collide with them, and the viewer draws them from the scene file.
+- **App clip:** 7.44 s (893 frames at 120 Hz, including the settle tail), so the
+  Course button shows the full manoeuvre, climb and stop on the platform.
 
 ## Run it
 
@@ -136,10 +191,12 @@ From the repo root (any Python >= 3.10):
     .venv/bin/python -m microbot_rl.app
     .venv/bin/python tools/serve.py --port 3000 --dir runs
 
-Step 3 builds `runs/index.html` and `runs/scenes/walk.json`; step 4 serves it.
+Step 3 builds `runs/index.html`, `runs/scenes/walk.json` and
+`runs/scenes/course.json`; step 4 serves it.
 
-The app is one page: the Walk button plays the recorded rollout live in the
-browser with an arm-contact indicator, a timeline and orbit controls. Nothing is
+The app is one page with two task buttons: Walk plays the PPO rollout (0.53 s
+row + 1 s settle), Course plays the scripted obstacle-course rollout (7.44 s).
+Both have an arm-contact indicator, a timeline and orbit controls. Nothing is
 pre-rendered as video. three.js is not vendored: the build fetches three 0.160
 once through `microbot_rl.deps` and verifies its sha256.
 
@@ -173,17 +230,19 @@ loaded or listed on the site. The retired 12.6 mm thruster draft is described in
 
 - `microbot_rl/config.py` - configuration, including `SingleWalkConfig`
 - `microbot_rl/single.py` - one-module physical MuJoCo plant, scripted row, scene export
-- `microbot_rl/train_single.py` - PPO training and validation for the walker
+- `microbot_rl/course.py` - obstacle course (posts + steps), scripted waypoint gait, course scene
+- `microbot_rl/train_single.py` - PPO training, stance gate and validation for the walker
 - `microbot_rl/model.py`, `env.py`, `walk.py` - legacy multi-module plant (archive)
 - `microbot_rl/policy.py`, `ppo.py`, `normalizer.py` - shared learning stack
 - `microbot_rl/evaluate.py` - checkpoint loader and evaluation
-- `microbot_rl/app.py` - builds the one-task app and its scene
+- `microbot_rl/app.py` - builds the two-task app (Walk, Course) and its scenes
 - `microbot_rl/render.py` - legacy 2D renderer and scene helpers
 - `microbot_rl/web/` - index.html, app.css, app.js, stage.js (instanced viewer)
 - `docs/` - local build of the static Pages site (CI builds its own copy)
 - `.github/workflows/pages.yml` - records the rollout in CI and deploys Pages
 - `design/MODULE_SPEC.md` - build baseline, stress test, prototype plan
-- `checkpoints/single_walk_v2.pt` - live PPO policy for the corrected 86.6 mm arms (snapshot 300, trained on 450 iterations)
+- `checkpoints/single_walk_v3.pt` - live PPO policy for the Walk task (snapshot 350, 350 iterations, capped press, passes grounded-row gate on all validation and fresh seeds)
+- `checkpoints/single_walk_v2.pt` - retired hop-slide PPO policy (snapshot 300 of the old run); kept for the record only
 - `checkpoints/single_walk.pt` - retired PPO policy for the earlier short-arm shape
 
 Apache-2.0.
