@@ -85,7 +85,7 @@ JUMP_WORLD = boxes_xml(JUMP_BOXES)
 GAUNTLET_BOXES = [
     dict(name="postA", kind="post", pos=(0.060, 0.070, 0.0175), size=(0.008, 0.008, 0.0175)),
     dict(name="postB", kind="post", pos=(0.115, -0.070, 0.0175), size=(0.008, 0.008, 0.0175)),
-    dict(name="postC", kind="post", pos=(0.170, -0.070, 0.0175), size=(0.008, 0.008, 0.0175)),
+    dict(name="postC", kind="post", pos=(0.170, 0.070, 0.0175), size=(0.008, 0.008, 0.0175)),
     dict(name="stepLow", kind="step", pos=(0.220, 0.0, 0.0015), size=(0.020, 0.024, 0.0015)),
     dict(name="bridgeWest", kind="bridge", pos=(0.255, 0.0, 0.0024), size=(0.015, 0.016, 0.0024)),
     dict(name="bridgeEast", kind="bridge", pos=(0.405, 0.0, 0.0024), size=(0.015, 0.016, 0.0024)),
