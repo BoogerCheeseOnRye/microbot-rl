@@ -29,7 +29,7 @@ class EnvConfig:
     module_size: float = 0.025     # 25 mm ball cell (metres): the sphere is the connector
     module_height: float = 0.025   # ball diameter: a module is one ball tall and wide
     pitch: float = 0.025           # centre-to-centre spacing when two balls touch
-    module_density: float = 1500.0  # kg/m^3 -> ~12.3 g 25 mm ball (arms are visual)
+    module_density: float = 1500.0  # kg/m^3 -> ~12.3 g 25 mm ball (legacy plant)
 
     # --- arm traction / actuation -------------------------------------------
     # Ground-only baseline: arms row against the floor.  There is no vertical
@@ -113,6 +113,42 @@ class EnvConfig:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+@dataclass
+class SingleWalkConfig:
+    """One-module walker: 25 mm ball, two hinged physical arms, floor contact only."""
+
+    module_size: float = 0.025
+    ball_mass: float = 0.0113
+    arm_mass: float = 0.0005
+    arm_tip: float = 0.021825      # 43.65 mm tip to tip, matching the design spec
+    arm_radius: float = 0.0025
+    arm_center: float = 0.0113
+    arm_half_len: float = 0.008
+    yaw_limit: float = 1.4
+    pitch_min: float = -0.9
+    pitch_max: float = 0.7
+    yaw_kp: float = 0.006
+    yaw_kv: float = 0.0002
+    yaw_force: float = 0.0015
+    pitch_kp: float = 0.003
+    pitch_kv: float = 0.00015
+    pitch_force: float = 0.0004
+    floor_friction: float = 0.08   # smooth ball shell on the floor
+    arm_friction: float = 1.2      # rubber oar tips grip the floor
+    dt: float = 1.0 / 240.0
+    frame_skip: int = 2
+    max_steps: int = 720
+    goal_x: float = 0.08
+    goal_y: float = 0.0
+    success_tol: float = 0.010
+    spawn_jitter: float = 0.003
+    spawn_yaw: float = 0.12
+    v_max: float = 0.15
+    vz_max: float = 0.05
+    yaw_max: float = 3.0
+    arm_rate_max: float = 10.0
 
 
 @dataclass
