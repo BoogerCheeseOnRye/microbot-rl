@@ -19,6 +19,7 @@ sim assumes lives here.
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 
 
@@ -117,24 +118,32 @@ class EnvConfig:
 
 @dataclass
 class SingleWalkConfig:
-    """One-module walker: 25 mm ball, two hinged physical arms, floor contact only."""
+    """One-module walker: 25 mm ball, two hinged physical arms, floor contact only.
+
+    Arm shape follows the film microbot / print at the 25 mm ball size: the
+    module is a spindle 3.46 : 1 long to wide (86.6 mm tip to tip on a 25 mm
+    ball).  The bulb, octagonal taper and nose are the viewer art; the physical
+    arm is a capsule with the same tip reach and nose radius, hinged at the
+    ball centre like the art.
+    """
 
     module_size: float = 0.025
     ball_mass: float = 0.0113
     arm_mass: float = 0.0005
-    arm_tip: float = 0.021825      # 43.65 mm tip to tip, matching the design spec
-    arm_radius: float = 0.0025
-    arm_center: float = 0.0113
-    arm_half_len: float = 0.008
+    # arm geometry from the ball centre (film proportions x 25 mm ball)
+    arm_tip: float = 0.04332       # nose tip 43.32 mm from centre -> 86.6 mm tip to tip
+    arm_radius: float = 0.00367    # nose / capsule radius (7.34 mm across)
+    arm_center: float = 0.021825   # capsule centre from the ball centre
+    arm_half_len: float = 0.017825 # capsule half length; outer cap centre at 39.65 mm
     yaw_limit: float = 1.4
-    pitch_min: float = -0.9
+    pitch_min: float = -0.55
     pitch_max: float = 0.7
-    yaw_kp: float = 0.006
-    yaw_kv: float = 0.0002
-    yaw_force: float = 0.0015
-    pitch_kp: float = 0.003
-    pitch_kv: float = 0.00015
-    pitch_force: float = 0.0004
+    yaw_kp: float = 0.02
+    yaw_kv: float = 0.0006
+    yaw_force: float = 0.006
+    pitch_kp: float = 0.02
+    pitch_kv: float = 0.0006
+    pitch_force: float = 0.006
     floor_friction: float = 0.08   # smooth ball shell on the floor
     arm_friction: float = 1.2      # rubber oar tips grip the floor
     dt: float = 1.0 / 240.0
@@ -149,6 +158,13 @@ class SingleWalkConfig:
     vz_max: float = 0.05
     yaw_max: float = 3.0
     arm_rate_max: float = 10.0
+
+    @property
+    def contact_pitch(self) -> float:
+        """Pitch (rad) at which the arm nose just touches the floor."""
+        nose_lever = self.arm_tip - self.arm_radius
+        sin_t = (self.module_size / 2.0 - self.arm_radius) / nose_lever
+        return -math.asin(sin_t)
 
 
 @dataclass
