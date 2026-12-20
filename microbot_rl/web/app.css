@@ -171,8 +171,11 @@ html, body {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 54px auto minmax(0, 1fr); }
   .rail { flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); }
   .rail h2, .hint, .scene { display: none; }
-  .tasks { flex-direction: row; }
-  .task { flex: 1; }
+  .tasks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); width: 100%; gap: 4px; }
+  .task { align-items: center; padding: 8px 3px; min-width: 0; }
+  .task-label { font-size: 13px; white-space: nowrap; }
+  .task-sub { display: none; }
+  .task-note { font-size: 11.5px; max-width: 100%; }
   .hud { grid-template-columns: repeat(4, auto); }
   .scrub { flex: 1 1 100%; }
 }

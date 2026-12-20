@@ -1,9 +1,9 @@
 """Build the interactive app: one page, one physical-arm walker, live 3D.
 
 The old multi-module block6 training and Assemble demo are retired.  The page
-has two tasks: Walk (one 25 mm module rows on the floor to a goal) and Course
-(the same module rows around two posts, climbs two steps and stops on a
-platform).  Nothing is pre-rendered as video.
+has five tasks: Walk (PPO grounded row to a goal), Course (posts + steps),
+Bridge (raised narrow bridge), Jump (25 mm gap hop) and Gauntlet (long course
+with slalom, two bridges and two gap hops).  Nothing is pre-rendered as video.
 
     PYTHONPATH=. .venv/bin/python -m microbot_rl.app
 """
@@ -19,6 +19,8 @@ from pathlib import Path
 from .course import CourseGait, export_course_scene, hold_policy, make_course_env
 from .deps import ensure_three
 from .single import RowGait, SingleWalkEnv, export_single_scene
+from .tasks import (HOP_PLATFORM_H, TASK_BOXES, TASK_IDS, make_policy, make_task_env,
+                    task_hold)
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = Path(__file__).resolve().parent / "web"
@@ -44,6 +46,28 @@ TASKS = [
               "push on the floor; on the steps the arms press harder to climb. "
               "No thrusters."),
         env="course", steps=2400, seed=3, ckpt=None,
+    ),
+    dict(
+        id="bridge", label="Bridge", sub="1 module · raised narrow bridge",
+        note=("One 25 mm module steps onto a 6 mm raised bridge that is 36 mm wide "
+              "and stops at the far end. The scripted row uses a stronger arm press "
+              "to mount the bridge; every move is arm contact with the floor or the bridge."),
+        env="bridge", steps=1800, seed=3, ckpt=None,
+    ),
+    dict(
+        id="jump", label="Jump", sub="1 module · 25 mm gap hop",
+        note=("One 25 mm module climbs to a 6 mm launch deck, centers itself, hops a "
+              "25 mm gap and lands on the 6 mm landing deck. The long arms can brush "
+              "the lower floor inside the gap during the push stroke. No thrusters."),
+        env="jump", steps=2800, seed=3, ckpt=None,
+    ),
+    dict(
+        id="gauntlet", label="Gauntlet", sub="1 module · long course",
+        note=("The long course: three slalom posts, a step, two raised narrow bridges "
+              "and two 30 mm gap hops on the way to the 6 mm goal deck (about 0.8 m of "
+              "path). Scripted row; the hop is a vault-leap with arm contact on the floor "
+              "or decks. No thrusters."),
+        env="gauntlet", steps=3000, seed=3, ckpt=None,
     ),
 ]
 
@@ -86,6 +110,10 @@ def _env_and_policy(task: dict):
         env = make_course_env(seed=task["seed"])
         env.cfg.max_steps = int(task["steps"])
         return env, CourseGait(env.cfg), "scripted"
+    if task.get("env") in TASK_IDS:
+        env = make_task_env(task["env"], seed=task["seed"])
+        env.cfg.max_steps = int(task["steps"])
+        return env, make_policy(task["env"], env.cfg), "scripted"
     env = SingleWalkEnv(seed=task["seed"])
     env.cfg.max_steps = int(task["steps"])
     ckpt = _checkpoint_path(task["ckpt"]) if task.get("ckpt") else None
@@ -127,6 +155,12 @@ def build_scene(task: dict, path: Path) -> dict:
     env, policy, policy_name = _env_and_policy(task)
     if task.get("env") == "course":
         data = export_course_scene(env, policy, path, seed=task["seed"])
+    elif task.get("env") in TASK_IDS:
+        boxes = [dict(name=b["name"], kind=b["kind"], pos=list(b["pos"]), size=list(b["size"]))
+                 for b in TASK_BOXES[task["env"]]]
+        data = export_single_scene(env, policy, path, seed=task["seed"], boxes=boxes,
+                                   tail_ticks=120, hold_fn=task_hold(task["env"], env.cfg),
+                                   target_z=HOP_PLATFORM_H)
     else:
         # a short settle tail shows the module resting with arms on the floor
         data = export_single_scene(env, policy, path, seed=task["seed"],
