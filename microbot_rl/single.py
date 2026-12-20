@@ -24,6 +24,17 @@ def build_single_xml(cfg: SingleWalkConfig | None = None) -> str:
     c = cfg or SingleWalkConfig()
     r = c.module_size / 2.0
     arm_quat = "0.7071068 -0.7071068 0 0"   # capsule axis Z -> arm +Y
+
+    def arm(name: str, quat: str = "") -> str:
+        q = f' quat="{quat}"' if quat else ""
+        return f"""      <body name="{name}"{q}>
+        <joint name="{name}_yaw" type="hinge" axis="0 0 1" range="-{c.yaw_limit} {c.yaw_limit}"/>
+        <joint name="{name}_pitch" type="hinge" axis="1 0 0" range="{c.pitch_min} {c.pitch_max}"/>
+        <geom name="{name}_g" type="capsule" size="{c.arm_radius} {c.arm_half_len}"
+              pos="0 {c.arm_center} 0" quat="{arm_quat}" mass="{c.arm_mass}"
+              friction="{c.arm_friction} 0.01 0.001" priority="1"/>
+      </body>"""
+
     return f"""<mujoco model="single_walker">
   <compiler angle="radian" autolimits="true"/>
   <option timestep="{c.dt}" gravity="0 0 -9.81" integrator="implicitfast"
@@ -44,22 +55,15 @@ def build_single_xml(cfg: SingleWalkConfig | None = None) -> str:
              armature="0.0000001"/>
       <geom name="core_g" type="sphere" size="{r}" mass="{c.ball_mass}"
             friction="{c.floor_friction} 0.005 0.0001"/>
-      <body name="aR">
-        <joint name="aR_yaw" type="hinge" axis="0 0 1" range="-{c.yaw_limit} {c.yaw_limit}"/>
-        <joint name="aR_pitch" type="hinge" axis="1 0 0" range="{c.pitch_min} {c.pitch_max}"/>
-        <geom name="aR_g" type="capsule" size="{c.arm_radius} {c.arm_half_len}"
-              pos="0 {c.arm_center} 0" quat="{arm_quat}" mass="{c.arm_mass}"
-              friction="{c.arm_friction} 0.01 0.001" priority="1"/>
-      </body>
-      <body name="aL" quat="0 0 0 1">
-        <joint name="aL_yaw" type="hinge" axis="0 0 1" range="-{c.yaw_limit} {c.yaw_limit}"/>
-        <joint name="aL_pitch" type="hinge" axis="1 0 0" range="{c.pitch_min} {c.pitch_max}"/>
-        <geom name="aL_g" type="capsule" size="{c.arm_radius} {c.arm_half_len}"
-              pos="0 {c.arm_center} 0" quat="{arm_quat}" mass="{c.arm_mass}"
-              friction="{c.arm_friction} 0.01 0.001" priority="1"/>
-      </body>
+      <!-- Right arm along +Y; left arm body is turned 180 deg so it points -Y. -->
+{arm("aR")}
+{arm("aL", "0 0 0 1")}
     </body>
   </worldbody>
+  <contact>
+    <!-- the two arm roots sit inside the ball; they must not collide with each other -->
+    <exclude body1="aR" body2="aL"/>
+  </contact>
   <actuator>
     <position name="aR_yaw" joint="aR_yaw" kp="{c.yaw_kp}" kv="{c.yaw_kv}"
               forcerange="-{c.yaw_force} {c.yaw_force}"
@@ -83,7 +87,6 @@ class SingleWalkEnv:
     n = 1
     act_dim = 4
     obs_dim = 18
-    CONTACT_PITCH = -0.60
 
     def __init__(self, cfg: SingleWalkConfig | None = None, seed: int = 0):
         self.cfg = cfg or SingleWalkConfig()
@@ -172,12 +175,12 @@ class SingleWalkEnv:
         q[2] = 0.0
         q[3] = self.rng.uniform(-c.spawn_yaw, c.spawn_yaw)
         # arms start just above floor contact; zero action lowers them to contact
-        q[5] = -0.50
-        q[7] = -0.50
+        q[5] = c.contact_pitch + 0.06
+        q[7] = c.contact_pitch + 0.06
         self.data.qpos[:] = q
         self.data.qvel[:] = 0.0
-        self.data.ctrl[:] = self._ctrl_from_angles(
-            0.0, self.CONTACT_PITCH, 0.0, self.CONTACT_PITCH)
+        cp = c.contact_pitch
+        self.data.ctrl[:] = self._ctrl_from_angles(0.0, cp, 0.0, cp)
         mujoco.mj_forward(self.model, self.data)
         self.steps = 0
         self.prev_dist = float(np.linalg.norm(self._xy() - self.goal))
@@ -195,9 +198,10 @@ class SingleWalkEnv:
 
     def _pitch_from_action(self, a: float) -> float:
         # action 0 keeps the oar on the floor; positive lifts it clear, negative presses
+        cp = self.cfg.contact_pitch
         if a >= 0.0:
-            return self.CONTACT_PITCH + a * (0.0 - self.CONTACT_PITCH)
-        return self.CONTACT_PITCH + a * (abs(self.cfg.pitch_min) - abs(self.CONTACT_PITCH))
+            return cp + a * (0.0 - cp)
+        return cp + a * (abs(self.cfg.pitch_min) - abs(cp))
 
     def _ctrl_from_action(self, a: np.ndarray) -> np.ndarray:
         c = self.cfg
@@ -273,41 +277,94 @@ class SingleWalkEnv:
 
 
 class RowGait:
-    """Scripted physical rowing gait, used as a sanity check and fallback."""
+    """Scripted physical rowing gait: plant both arms, row, lift, recover.
 
-    POWER = 30
-    RECOVER = 25
-    THETA = 0.65
-    CONTACT_PITCH = SingleWalkEnv.CONTACT_PITCH
+    It reads the goal error from the observation to choose each stroke length
+    and holds once the module is inside the goal radius.  No training is used.
+    During the power stroke the arm tips press slightly past floor contact so
+    they grip; the ball stays down because the press is below its own weight.
+    """
+
+    PLANT = 8             # ticks to lower both arms gently onto the floor
+    POWER = 30            # ticks of floor-contact rowing stroke
+    RAISE = 6             # ticks to lift the arms clear
+    RECOVER = 22          # ticks to swing the lifted arms back
+    PRESS = 0.04          # rad past contact pitch: tip grip without lifting the ball
+    STOP_MM = 9.0         # stop rowing inside this goal error
+    MIN_THETA = 0.08
+    MAX_THETA = 0.55
+    SLIP = 0.85           # ball advance is a bit less than the tip arc
     LIFT_PITCH = 0.0
 
     def __init__(self, cfg: SingleWalkConfig | None = None):
         self.cfg = cfg or SingleWalkConfig()
-        self.t = 0
+        self.k = 0
+        self.theta = 0.0
+        self.sign = 1.0
+        self.settled = False
 
     def _norm_pitch(self, p: float) -> float:
         c = self.cfg
-        cp = self.CONTACT_PITCH
+        cp = c.contact_pitch
         if p >= cp:
             return float(np.clip((p - cp) / (0.0 - cp), -1.0, 1.0))
         return float(np.clip((p - cp) / (abs(c.pitch_min) - abs(cp)), -1.0, 1.0))
 
+    def _start_stroke(self, obs) -> None:
+        c = self.cfg
+        ex = float(obs[0, 0]) * c.module_size
+        ey = float(obs[0, 1]) * c.module_size
+        if math.hypot(ex, ey) * 1000.0 <= self.STOP_MM:
+            self.settled = True
+            self.theta = 0.0
+            self.sign = 1.0
+            return
+        self.settled = False
+        self.sign = 1.0 if ex >= 0.0 else -1.0
+        arc = 2.0 * c.arm_tip
+        self.theta = float(np.clip(
+            math.asin(min(1.0, abs(ex) * self.SLIP / arc)),
+            self.MIN_THETA, self.MAX_THETA))
+
     def __call__(self, obs, _t: int = 0) -> np.ndarray:
-        n = self.POWER + self.RECOVER
-        k = self.t % n
-        if k < self.POWER:
-            f = k / max(1, self.POWER - 1)
-            th = -self.THETA + 2.0 * self.THETA * f
-            pitch = self.CONTACT_PITCH
-        else:
-            f = (k - self.POWER) / max(1, self.RECOVER - 1)
-            th = self.THETA - 2.0 * self.THETA * f
-            pitch = self.LIFT_PITCH
-        self.t += 1
+        c = self.cfg
+        cp = c.contact_pitch
+        lift = self.LIFT_PITCH
+        press = cp - self.PRESS
+        n_plant, n_pow, n_raise, n_rec = self.PLANT, self.POWER, self.RAISE, self.RECOVER
+        cyc = n_plant + n_pow + n_raise + n_rec
+        k = self.k
+        if k == 0 or k >= cyc:
+            if k >= cyc:
+                k = 0
+            self._start_stroke(obs)
+            self.k = 0
+        th = 0.0
+        pitch = lift
+        if not self.settled:
+            if k < n_plant:
+                f = (k + 1) / n_plant
+                f = f * f * (3.0 - 2.0 * f)
+                th = -self.sign * self.theta
+                pitch = lift + (press - lift) * f
+            elif k < n_plant + n_pow:
+                f = (k - n_plant + 1) / n_pow
+                th = self.sign * self.theta * (-1.0 + 2.0 * f)
+                pitch = press
+            elif k < n_plant + n_pow + n_raise:
+                f = (k - n_plant - n_pow + 1) / n_raise
+                f = f * f * (3.0 - 2.0 * f)
+                th = self.sign * self.theta
+                pitch = press + (lift - press) * f
+            else:
+                f = (k - n_plant - n_pow - n_raise + 1) / n_rec
+                th = self.sign * self.theta * (1.0 - 2.0 * f)
+                pitch = lift
+        self.k = k + 1
         return np.array([[
-            th / self.cfg.yaw_limit,
+            th / c.yaw_limit,
             self._norm_pitch(pitch),
-            -th / self.cfg.yaw_limit,
+            -th / c.yaw_limit,
             self._norm_pitch(pitch),
         ]], dtype=np.float64)
 

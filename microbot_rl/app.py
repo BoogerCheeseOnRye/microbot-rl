@@ -27,7 +27,10 @@ TASKS = [
         id="walk", label="Walk", sub="1 module · physical arms",
         note=("One 25 mm module rows two hinged arms on the floor. "
               "Every move comes from arm-floor contact; there is no thruster and no lift."),
-        env="single", steps=720, seed=3, ckpt="checkpoints/single_walk.pt",
+        # No learned checkpoint for this arm shape yet: the old PPO policy was
+        # trained on the short-arm plant and is retired.  The live task uses the
+        # scripted physical row until a policy is trained on the correct shape.
+        env="single", steps=720, seed=3, ckpt=None,
     ),
 ]
 
