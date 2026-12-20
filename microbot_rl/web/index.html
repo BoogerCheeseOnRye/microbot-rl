@@ -10,12 +10,12 @@
 <div class="app">
   <header class="bar">
     <div class="brand">microbot<span>-rl</span></div>
-    <div class="tagline">self-assembling swarm · 25 mm ball modules · MuJoCo plant</div>
+    <div class="tagline">one 25 mm module · two physical arms · MuJoCo plant</div>
     <div class="spacer"></div>
     <div class="chips">
       <span class="chip"><b>120</b> Hz control</span>
-      <span class="chip"><b>4</b> DOF modules</span>
-      <span class="chip"><b>0</b> clipping</span>
+      <span class="chip"><b>2</b> physical arms</span>
+      <span class="chip"><b>0</b> thrusters</span>
     </div>
   </header>
 
@@ -36,14 +36,14 @@
 
     <h2>Rollout</h2>
     <dl class="hud">
-      <div><dt>docked faces</dt><dd id="hud-docks">—</dd></div>
+      <div><dt>arm contact</dt><dd id="hud-docks">—</dd></div>
       <div><dt>t</dt><dd id="hud-time">—</dd></div>
-      <div><dt>final rms</dt><dd id="hud-rms">—</dd></div>
-      <div><dt>formed</dt><dd id="hud-formed">—</dd></div>
+      <div><dt>goal error</dt><dd id="hud-rms">—</dd></div>
+      <div><dt>reached</dt><dd id="hud-formed">—</dd></div>
     </dl>
     <p class="scene" id="hud-scene"></p>
     <p class="hint">drag to orbit · scroll to zoom · space play/pause · 1–2 switch task</p>
-    <p class="hint">ground-only arm crawl · no thrusters · no lift</p>
+    <p class="hint">physical arm rowing · floor contact only · no lift</p>
   </aside>
 
   <main class="stage" id="stage-wrap">

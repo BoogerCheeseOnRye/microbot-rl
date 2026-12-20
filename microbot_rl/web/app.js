@@ -18,7 +18,7 @@ const SPEEDS = [0.25, 0.5, 1];
 
 async function loadScene(task) {
   if (cache.has(task.id)) return cache.get(task.id);
-  const res = await fetch(task.scene, { cache: 'force-cache' });
+  const res = await fetch(task.scene, { cache: 'no-store' });
   if (!res.ok) throw new Error(`scene ${task.id}: HTTP ${res.status}`);
   const data = await res.json();
   cache.set(task.id, data);
@@ -106,8 +106,10 @@ function wireControls() {
   };
 
   stage.onFrame = (i, frame, data) => {
-    const total = data.total_pairs || data.pairs.length;
-    $('#hud-docks').textContent = `${frame.w.length} / ${total}`;
+    const total = data.total_pairs ?? (data.pairs ? data.pairs.length : 0);
+    $('#hud-docks').textContent = data.total_pairs === 0
+      ? (frame.c ? 'yes' : 'no')
+      : `${frame.w.length} / ${total}`;
     $('#hud-time').textContent = fmtTime(i / (data.fps || 120));
     const scrub = $('#scrub');
     scrub.max = String(data.frames.length - 1);
