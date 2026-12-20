@@ -1,8 +1,9 @@
 """Build the interactive app: one page, one physical-arm walker, live 3D.
 
 The old multi-module block6 training and Assemble demo are retired.  The page
-now has one task, Walk: one 25 mm module with two real hinged arms that row on
-the floor under gravity.  Nothing is pre-rendered as video.
+has two tasks: Walk (one 25 mm module rows on the floor to a goal) and Course
+(the same module rows around two posts, climbs two steps and stops on a
+platform).  Nothing is pre-rendered as video.
 
     PYTHONPATH=. .venv/bin/python -m microbot_rl.app
 """
@@ -15,6 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from .course import CourseGait, export_course_scene, hold_policy, make_course_env
 from .deps import ensure_three
 from .single import RowGait, SingleWalkEnv, export_single_scene
 
@@ -27,10 +29,21 @@ TASKS = [
         id="walk", label="Walk", sub="1 module · physical arms",
         note=("One 25 mm module moves with two hinged arms on the floor. "
               "Every move comes from arm-floor contact; there is no thruster and no lift."),
-        # PPO policy trained on the corrected 86.6 mm arm plant (snapshot 300,
-        # selected on validation seeds 200-239).  It beats the scripted row on
-        # fresh seeds 400-499 (100/100 vs 94/100), so the live task uses it.
-        env="single", steps=720, seed=3, ckpt="checkpoints/single_walk_v2.pt",
+        # PPO policy retrained on the corrected 86.6 mm arm plant with a capped
+        # arm press (arms cannot lift the ball) and selected on validation seeds
+        # 200-239 only if every seed passes the grounded-row stance gate.  The
+        # live task uses it only when it also beats the scripted row on fresh
+        # seeds 400-499; otherwise ckpt is None and the page shows the scripted
+        # row.  The app probes also re-check the stance gate before using it.
+        env="single", steps=720, seed=3, ckpt="checkpoints/single_walk_v3.pt",
+    ),
+    dict(
+        id="course", label="Course", sub="1 module · posts + steps",
+        note=("One 25 mm module rows around two posts, climbs two 3 mm steps "
+              "and stops on the 6 mm goal platform. On flat ground the arms "
+              "push on the floor; on the steps the arms press harder to climb. "
+              "No thrusters."),
+        env="course", steps=2400, seed=3, ckpt=None,
     ),
 ]
 
@@ -48,7 +61,31 @@ def _checkpoint_path(rel: str) -> Path | None:
     return tmp
 
 
+def _probe_ok(env: SingleWalkEnv, policy, steps: int, probe: int) -> tuple[bool, bool, str]:
+    """Run one probe seed; return (reached, stance gate, detail text)."""
+    c = env.cfg
+    obs = env.reset(seed=probe)
+    zmax = env.max_z
+    for t in range(steps):
+        obs, _, done, info = env.step(policy(obs, t))
+        zmax = max(zmax, info["zmax_mm"])
+        if done:
+            break
+    n = max(1, env.steps)
+    ct, cs, frac = env.contact_ticks, env.contact_segments, env.contact_ticks / n
+    stance = (zmax <= c.gate_zmax_mm and ct >= c.gate_contact_ticks
+              and frac >= c.gate_contact_frac
+              and (cs >= c.gate_segments or frac >= c.gate_contact_frac_alt))
+    detail = (f"seed {probe}: reached={env.success()} zmax={zmax:.3f}mm "
+              f"touch={ct} ({frac:.2f}) phases={cs}")
+    return bool(env.success()), bool(stance), detail
+
+
 def _env_and_policy(task: dict):
+    if task.get("env") == "course":
+        env = make_course_env(seed=task["seed"])
+        env.cfg.max_steps = int(task["steps"])
+        return env, CourseGait(env.cfg), "scripted"
     env = SingleWalkEnv(seed=task["seed"])
     env.cfg.max_steps = int(task["steps"])
     ckpt = _checkpoint_path(task["ckpt"]) if task.get("ckpt") else None
@@ -70,27 +107,30 @@ def _env_and_policy(task: dict):
                     act, _, _ = net.act(torch.as_tensor(norm(obs)), deterministic=True)
                 return act.numpy().astype(np.float64)
 
-            # quality gate: the learned policy must reach the goal on both probes
+            # quality gate: reach the goal AND stay on the floor with repeated
+            # arm contact on both probe seeds (same stance gate as selection)
             ok = True
             for probe in (task["seed"], 0):
-                obs = env.reset(seed=probe)
-                for t in range(task["steps"]):
-                    obs, _, done, _ = env.step(policy(obs, t))
-                    if done:
-                        break
-                ok = ok and env.success()
+                reached, stance, detail = _probe_ok(env, policy, int(task["steps"]), probe)
+                ok = ok and reached and stance
+                print(f"  probe {detail}")
             if not ok:
-                print(f"  checkpoint {task['ckpt']} missed probe seeds -> scripted physical row")
-                return env, RowGait(env.cfg), True
-            return env, policy, False
+                print(f"  checkpoint {task['ckpt']} failed reach/stance probe -> scripted physical row")
+                return env, RowGait(env.cfg), "scripted"
+            return env, policy, "ppo"
         except Exception as exc:
             print(f"  checkpoint fallback ({type(exc).__name__}: {exc})")
-    return env, RowGait(env.cfg), True
+    return env, RowGait(env.cfg), "scripted"
 
 
 def build_scene(task: dict, path: Path) -> dict:
-    env, policy, fallback = _env_and_policy(task)
-    data = export_single_scene(env, policy, path, seed=task["seed"])
+    env, policy, policy_name = _env_and_policy(task)
+    if task.get("env") == "course":
+        data = export_course_scene(env, policy, path, seed=task["seed"])
+    else:
+        # a short settle tail shows the module resting with arms on the floor
+        data = export_single_scene(env, policy, path, seed=task["seed"],
+                                   tail_ticks=120, hold_fn=hold_policy(env.cfg))
     return {
         "bots": 1,
         "seconds": round(len(data["frames"]) / data["fps"], 2),
@@ -100,7 +140,8 @@ def build_scene(task: dict, path: Path) -> dict:
         "formed": data["formed"],
         "zmax_mm": data["zmax_mm"],
         "arm_contact_frames": data["arm_contact_frames"],
-        "fallback": fallback,
+        "fallback": bool(task.get("ckpt")) and policy_name != "ppo",
+        "policy": policy_name,
     }
 
 
@@ -137,8 +178,9 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
                 "formed": data["formed"], "zmax_mm": data["zmax_mm"],
                 "arm_contact_frames": data.get("arm_contact_frames", 0),
                 "fallback": None,
+                "policy": "ppo" if task.get("ckpt") else "scripted",
             }
-        entry["policy"] = "scripted" if stats.get("fallback") else "ppo"
+        entry["policy"] = stats.get("policy", "scripted")
         if stats.get("fallback"):
             entry["sub"] = "1 module · scripted physical row"
             entry["note"] = (stats.get("note") or
@@ -147,6 +189,7 @@ def build_app(runs_dir: str | Path = "runs", only: list[str] | None = None,
                              "No thrusters and no lift.")
         stats.pop("fallback", None)
         stats.pop("note", None)
+        stats.pop("policy", None)
         entry.update(stats)
         manifest.append(entry)
 
