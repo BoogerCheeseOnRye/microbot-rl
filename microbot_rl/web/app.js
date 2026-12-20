@@ -41,7 +41,8 @@ async function select(task) {
   try {
     const data = await loadScene(task);
     stage.setScene(data);
-    $('#hud-scene').textContent = `${data.frames[0].m.length} modules · ${fmtTime(data.frames.length / (data.fps || 120))} at 1×`;
+    const nmod = data.frames[0].m.length;
+    $('#hud-scene').textContent = `${nmod} module${nmod === 1 ? '' : 's'} · ${fmtTime(data.frames.length / (data.fps || 120))} at 1×`;
     $('#hud-rms').textContent = `${data.rms_mm.toFixed(1)} mm`;
     $('#hud-formed').textContent = data.formed ? 'yes' : 'not yet';
     $('#hud-formed').className = data.formed ? 'ok' : 'warn';

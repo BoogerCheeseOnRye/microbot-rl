@@ -138,6 +138,21 @@ class SingleWalkConfig:
     yaw_limit: float = 1.4
     pitch_min: float = -0.55
     pitch_max: float = 0.7
+    # Action mapping: the most negative pitch target the policy can ask for is
+    # contact_pitch - press_limit.  At this limit each tip presses with about
+    # 24 mN; two tips give 48 mN, less than the 121 mN module weight, so the
+    # ball cannot be lifted off the floor.  The scripted row uses 0.04 rad of
+    # press, within this limit.
+    press_limit: float = 0.05
+    # Grounded rowing gate: a policy only counts as a walker if every episode
+    # stays on the floor and keeps repeated arm-floor contact.
+    gate_zmax_mm: float = 0.35     # max underside rise above the floor
+    gate_contact_ticks: int = 25   # min ticks with an arm tip on the floor
+    gate_segments: int = 3         # min contact phases (gap > contact_gap ticks)
+    gate_contact_frac: float = 0.15  # min fraction of ticks with arm contact
+    gate_contact_frac_alt: float = 0.35  # or this much contact (continuous rowing)
+    contact_gap: int = 6           # ticks of no contact that split two phases
+    z_fail_mm: float = 0.7         # training guard: end episode if it rises this high
     yaw_kp: float = 0.02
     yaw_kv: float = 0.0006
     yaw_force: float = 0.006
