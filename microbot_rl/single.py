@@ -20,7 +20,7 @@ import numpy as np
 from .config import SingleWalkConfig
 
 
-def build_single_xml(cfg: SingleWalkConfig | None = None) -> str:
+def build_single_xml(cfg: SingleWalkConfig | None = None, world_xml: str = "") -> str:
     c = cfg or SingleWalkConfig()
     r = c.module_size / 2.0
     arm_quat = "0.7071068 -0.7071068 0 0"   # capsule axis Z -> arm +Y
@@ -47,7 +47,7 @@ def build_single_xml(cfg: SingleWalkConfig | None = None) -> str:
   <worldbody>
     <geom name="floor" type="plane" size="1 1 0.1"
           friction="{c.floor_friction} 0.005 0.0001"/>
-    <body name="core" pos="0 0 {r}">
+{world_xml}    <body name="core" pos="0 0 {r}">
       <joint name="core_x" type="slide" axis="1 0 0" damping="0.002"/>
       <joint name="core_y" type="slide" axis="0 1 0" damping="0.002"/>
       <joint name="core_z" type="slide" axis="0 0 1" damping="0.02"/>
@@ -88,10 +88,12 @@ class SingleWalkEnv:
     act_dim = 4
     obs_dim = 18
 
-    def __init__(self, cfg: SingleWalkConfig | None = None, seed: int = 0):
+    def __init__(self, cfg: SingleWalkConfig | None = None, seed: int = 0,
+                 world_xml: str = ""):
         self.cfg = cfg or SingleWalkConfig()
         self.rng = np.random.default_rng(seed)
-        self.model = mujoco.MjModel.from_xml_string(build_single_xml(self.cfg))
+        self.world_xml = world_xml
+        self.model = mujoco.MjModel.from_xml_string(build_single_xml(self.cfg, world_xml))
         self.data = mujoco.MjData(self.model)
         m = self.model
         self.joint = {m.joint(i).name: i for i in range(m.njnt)}
@@ -103,10 +105,16 @@ class SingleWalkEnv:
                                         "aR_yaw", "aR_pitch", "aL_yaw", "aL_pitch")])
         self.arm_geoms = {m.geom("aR_g").id, m.geom("aL_g").id}
         self.floor_geom = m.geom("floor").id
+        # every geom on the world body (floor, posts, steps) is a support
+        self.static_geoms = {g for g in range(m.ngeom) if int(m.geom_bodyid[g]) == 0}
         self.goal = np.array([self.cfg.goal_x, self.cfg.goal_y])
         self.steps = 0
         self.prev_dist = 0.0
         self.max_z = -1.0
+        self.contact_ticks = 0
+        self.contact_segments = 0
+        self._contact_open = False
+        self._contact_gap = 0
         self.last_action = np.zeros((1, self.act_dim))
         self._obs = None
 
@@ -150,7 +158,7 @@ class SingleWalkEnv:
         for k in range(int(self.data.ncon)):
             c = self.data.contact[k]
             pair = {int(c.geom1), int(c.geom2)}
-            if self.floor_geom in pair and pair & self.arm_geoms:
+            if (pair & self.arm_geoms) and (pair & self.static_geoms):
                 return True
         return False
 
@@ -185,6 +193,10 @@ class SingleWalkEnv:
         self.steps = 0
         self.prev_dist = float(np.linalg.norm(self._xy() - self.goal))
         self.max_z = self.z
+        self.contact_ticks = 0
+        self.contact_segments = 0
+        self._contact_open = False
+        self._contact_gap = 0
         self.last_action[:] = 0.0
         self._obs = None
         return self.obs()
@@ -197,11 +209,13 @@ class SingleWalkEnv:
         return np.array([ry, rp, ly, lp], dtype=np.float64)
 
     def _pitch_from_action(self, a: float) -> float:
-        # action 0 keeps the oar on the floor; positive lifts it clear, negative presses
+        # action 0 keeps the oar on the floor; positive lifts it clear, negative
+        # presses it.  The press depth is capped at press_limit so the two arm
+        # tips cannot lift the ball off the floor (see SingleWalkConfig).
         cp = self.cfg.contact_pitch
         if a >= 0.0:
             return cp + a * (0.0 - cp)
-        return cp + a * (abs(self.cfg.pitch_min) - abs(cp))
+        return cp - abs(a) * self.cfg.press_limit
 
     def _ctrl_from_action(self, a: np.ndarray) -> np.ndarray:
         c = self.cfg
@@ -217,6 +231,17 @@ class SingleWalkEnv:
             mujoco.mj_step(self.model, self.data)
         self.steps += 1
         self.max_z = max(self.max_z, self.z)
+        contact = self.arm_contact()
+        if contact:
+            self.contact_ticks += 1
+            if not self._contact_open:
+                self.contact_segments += 1
+                self._contact_open = True
+            self._contact_gap = 0
+        else:
+            self._contact_gap += 1
+            if self._contact_gap > c.contact_gap:
+                self._contact_open = False
 
         xy = self._xy()
         dist = float(np.linalg.norm(xy - self.goal))
@@ -225,20 +250,31 @@ class SingleWalkEnv:
         q = self.qpos()
         v = self.qvel()
         yaw = float(q[3])
-        r = (20.0 * progress / c.module_size
+        # Progress only pays in full while an arm tip is on the floor; a free
+        # glide earns little.  The contact term rewards keeping the tips down,
+        # and the height term keeps the underside on the floor.
+        r = (20.0 * progress / c.module_size * (1.0 if contact else 0.15)
+             + 0.02 * float(contact)
              - 0.001 * float(np.mean(a * a))
              - 0.005 * yaw * yaw
-             - 0.5 * max(0.0, (self.z / c.module_size)) ** 2)
+             - 2.0 * max(0.0, self.z / 0.0004) ** 2)
         done = self.steps >= c.max_steps
         hit = self.success()
-        if hit:
+        if self.z * 1000.0 > c.z_fail_mm:
+            # the module left the floor: this episode does not count as a walk
+            r -= 5.0
+            done = True
+            hit = False
+        elif hit:
             r += 10.0
             done = True
         info = {
             "goal_error_mm": self.goal_error_mm(),
             "z_mm": self.z * 1000.0,
             "zmax_mm": self.max_z * 1000.0,
-            "arm_contact": int(self.arm_contact()),
+            "arm_contact": int(contact),
+            "contact_ticks": self.contact_ticks,
+            "contact_segments": self.contact_segments,
             "success": bool(hit),
         }
         self._obs = None
@@ -308,7 +344,7 @@ class RowGait:
         cp = c.contact_pitch
         if p >= cp:
             return float(np.clip((p - cp) / (0.0 - cp), -1.0, 1.0))
-        return float(np.clip((p - cp) / (abs(c.pitch_min) - abs(cp)), -1.0, 1.0))
+        return float(np.clip((p - cp) / c.press_limit, -1.0, 1.0))
 
     def _start_stroke(self, obs) -> None:
         c = self.cfg
@@ -370,8 +406,14 @@ class RowGait:
 
 
 def export_single_scene(env: SingleWalkEnv, policy_fn, path, fps: int | None = None,
-                        seed: int | None = None) -> dict:
-    """Record one single-module rollout for the 3D viewer, with real arm poses."""
+                        seed: int | None = None, boxes: list | None = None,
+                        tail_ticks: int = 0, hold_fn=None, target_z: float = 0.0) -> dict:
+    """Record one single-module rollout for the 3D viewer, with real arm poses.
+
+    ``boxes`` adds static scene geometry (posts, steps) to the scene payload.
+    ``tail_ticks`` keeps recording after the episode ends with ``hold_fn`` so a
+    finished rollout settles instead of freezing on the last moving frame.
+    """
     import json
     from pathlib import Path
 
@@ -381,9 +423,8 @@ def export_single_scene(env: SingleWalkEnv, policy_fn, path, fps: int | None = N
     frames = []
     zmax = 0.0
     arm_touch = 0
-    for t in range(env.cfg.max_steps):
-        action = policy_fn(obs, t)
-        obs, _, done, info = env.step(action)
+
+    def record(info):
         dirs = env.arm_dirs()
         frames.append({
             "m": [[round(env.x, 5), round(env.y, 5), round(env.yaw, 5)]],
@@ -393,21 +434,33 @@ def export_single_scene(env: SingleWalkEnv, policy_fn, path, fps: int | None = N
             "c": int(info["arm_contact"]),
             "w": [],
         })
+
+    for t in range(env.cfg.max_steps):
+        action = policy_fn(obs, t)
+        obs, _, done, info = env.step(action)
+        record(info)
         zmax = max(zmax, info["zmax_mm"])
         arm_touch += int(info["arm_contact"])
         if done:
             break
+    reached = bool(env.success())
+    if tail_ticks and hold_fn is not None:
+        for t in range(tail_ticks):
+            obs, _, _, info = env.step(hold_fn(obs, t))
+            record(info)
+            arm_touch += int(info["arm_contact"])
     payload = {
         "module_size": env.cfg.module_size,
         "module_height": env.cfg.module_size,
         "pitch": env.cfg.module_size,
         "fps": fps,
-        "targets": [[env.cfg.goal_x, env.cfg.goal_y, 0.0, 0.0]],
+        "targets": [[env.cfg.goal_x, env.cfg.goal_y, target_z, 0.0]],
+        "boxes": boxes or [],
         "frames": frames,
         "docked": 0,
         "total_pairs": 0,
         "rms_mm": round(env.goal_error_mm(), 2),
-        "formed": bool(env.success()),
+        "formed": bool(reached and env.success()),
         "zmax_mm": round(zmax, 3),
         "arm_contact_frames": arm_touch,
     }

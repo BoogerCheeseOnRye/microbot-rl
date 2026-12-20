@@ -53,19 +53,39 @@ def make_policy_fn(policy: ModulePolicy, norm: ObsNormalizer, deterministic: boo
 
 
 def evaluate(env: SingleWalkEnv, fn, seeds) -> dict:
-    hits, errs, lens, zmaxs = [], [], [], []
+    """Evaluate a policy and apply the grounded rowing gate to every episode.
+
+    An episode passes the gate when the underside never rises above
+    ``gate_zmax_mm``, an arm tip is on the floor for at least
+    ``gate_contact_ticks`` ticks, and the arm pushes repeatedly: either at
+    least ``gate_segments`` separate contact phases (lift-and-row like the
+    scripted gait) or contact for at least ``gate_contact_frac_alt`` of the
+    episode (continuous rowing without lifting the arms).  A push-off-then-
+    glide policy has too few contact ticks and too little contact time.
+    """
+    c = env.cfg
+    hits, errs, lens, zmaxs, cts, css, cfrs, gok = [], [], [], [], [], [], [], []
     for seed in seeds:
         obs = env.reset(seed=seed)
         zmax = env.max_z
-        for t in range(env.cfg.max_steps):
+        for t in range(c.max_steps):
             obs, _, done, info = env.step(fn(obs, t))
             zmax = max(zmax, info["zmax_mm"])
             if done:
                 break
+        steps = max(1, env.steps)
+        ct, cs, frac = env.contact_ticks, env.contact_segments, env.contact_ticks / steps
+        ok = (zmax <= c.gate_zmax_mm and ct >= c.gate_contact_ticks
+              and frac >= c.gate_contact_frac
+              and (cs >= c.gate_segments or frac >= c.gate_contact_frac_alt))
         hits.append(float(env.success()))
         errs.append(env.goal_error_mm())
         lens.append(env.steps)
         zmaxs.append(zmax)
+        cts.append(ct)
+        css.append(cs)
+        cfrs.append(frac)
+        gok.append(bool(ok))
     return {
         "success": float(np.mean(hits)),
         "success_n": int(sum(hits)),
@@ -73,6 +93,11 @@ def evaluate(env: SingleWalkEnv, fn, seeds) -> dict:
         "goal_err_mm": float(np.mean(errs)),
         "steps": float(np.mean(lens)),
         "zmax_mm": float(np.max(zmaxs)),
+        "contact_ticks": float(np.mean(cts)),
+        "contact_segments": float(np.mean(css)),
+        "contact_frac": float(np.mean(cfrs)),
+        "gate_n": int(sum(gok)),
+        "gate": bool(all(gok)),
     }
 
 
@@ -130,6 +155,7 @@ def main() -> None:
 
     fields = ["iter", "steps", "return", "success", "goal_err_mm", "ep_len",
               "zmax_mm", "val_success", "val_err_mm", "val_steps", "val_zmax_mm",
+              "val_gate", "val_contact_ticks", "val_segments",
               "policy_loss", "value_loss", "kl", "wall_s"]
     metrics_path = out / "metrics.csv"
     new_file = not metrics_path.exists()
@@ -143,7 +169,7 @@ def main() -> None:
     norm.update(obs_raw)
     obs = norm(obs_raw)
     rets, hits, errs, lens, zmaxs = [], [], [], [], []
-    best_key = (-1.0, 1e9)
+    best_key = None
     t0 = time.time()
     total_steps = 0
     ep_ret = 0.0
@@ -190,8 +216,11 @@ def main() -> None:
         val = None
         if it % args.eval_every == 0 or it == args.iters:
             val = evaluate(env, make_policy_fn(policy, norm), VAL_SEEDS)
-            key = (val["success"], -val["goal_err_mm"])
-            if key > best_key:
+            # A gated snapshot (stays on the floor, repeated arm contact on
+            # every validation seed) always beats a snapshot that fails the
+            # gate; inside each group pick reach, then error, then time.
+            key = (val["gate"], val["success"], -val["goal_err_mm"], -val["steps"])
+            if best_key is None or key > best_key:
                 best_key = key
                 save(out / "best_val.pt", it, best=True)
 
@@ -206,6 +235,9 @@ def main() -> None:
             "val_err_mm": round(val["goal_err_mm"], 2) if val else "",
             "val_steps": round(val["steps"], 1) if val else "",
             "val_zmax_mm": round(val["zmax_mm"], 3) if val else "",
+            "val_gate": (f"{val['gate_n']}/{val['n']}" if val else ""),
+            "val_contact_ticks": round(val["contact_ticks"], 1) if val else "",
+            "val_segments": round(val["contact_segments"], 1) if val else "",
             "policy_loss": round(stats["policy_loss"], 5),
             "value_loss": round(stats["value_loss"], 5),
             "kl": round(stats["kl"], 5),
@@ -217,7 +249,8 @@ def main() -> None:
             save(out / "last.pt", it, best=False)
         if not args.quiet and (it == 1 or it % 10 == 0 or val):
             vtxt = (f" | VAL {val['success_n']}/{val['n']} err {val['goal_err_mm']:5.1f}mm"
-                    f" zmax {val['zmax_mm']:.3f}mm" if val else "")
+                    f" zmax {val['zmax_mm']:.3f}mm gate {val['gate_n']}/{val['n']}"
+                    f" touch {val['contact_ticks']:.0f}" if val else "")
             print(f"it {it:4d} | step {total_steps:8d} | train hit {row['success']:.2f} "
                   f"err {row['goal_err_mm']:5.1f}mm | kl {stats['kl']:.3f} "
                   f"| {row['wall_s']:5.0f}s{vtxt}", flush=True)
@@ -242,6 +275,10 @@ def main() -> None:
     export_single_scene(env, make_policy_fn(policy, norm), out / "scene.json", seed=7)
     print("scripted VAL:", val_script)
     print("trained  VAL:", summary["best_val"])
+    g = summary["best_val"]
+    print(f"gate: {'PASS' if g['gate'] else 'FAIL'} ({g['gate_n']}/{g['n']} val seeds) "
+          f"| touch {g['contact_ticks']:.1f} ticks, {g['contact_segments']:.1f} phases, "
+          f"frac {g['contact_frac']:.2f}, zmax {g['zmax_mm']:.3f} mm")
     print(f"-> {out}")
 
 
