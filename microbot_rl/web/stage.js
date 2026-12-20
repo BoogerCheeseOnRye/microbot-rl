@@ -558,6 +558,22 @@ export async function createStage({ canvas, wrap }) {
       ghosts.push(g);
     }
 
+    // static course geometry: corner posts and stair steps (boxes in sim coords)
+    const postMat = new THREE.MeshPhongMaterial({ color: 0x4b6f8f, specular: 0x3a5268, shininess: 20 });
+    const stepLowMat = new THREE.MeshPhongMaterial({ color: 0x3a6182, specular: 0x2a445c, shininess: 14 });
+    const stepHighMat = new THREE.MeshPhongMaterial({ color: 0x223a52, specular: 0x22384c, shininess: 12 });
+    for (const b of (data.boxes || [])) {
+      const [px, py, pz] = b.pos, [sx, sy, sz] = b.size;
+      const mat = b.kind === 'step' ? (2 * sz <= 0.0045 ? stepLowMat : stepHighMat) : postMat;
+      const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(2 * sx, 2 * sz, 2 * sy),
+        mat
+      );
+      mesh.position.set(px, pz, -py);
+      scene.add(mesh);
+      ghosts.push(mesh);
+    }
+
     const n = data.frames[0].m.length;
     const mk = (geom, mat, count) => {
       const m = new THREE.InstancedMesh(geom, mat, Math.max(1, count));
@@ -592,10 +608,15 @@ export async function createStage({ canvas, wrap }) {
       x0 = Math.min(x0, target[0]); x1 = Math.max(x1, target[0]);
       y0 = Math.min(y0, target[1]); y1 = Math.max(y1, target[1]);
     }
+    for (const b of (data.boxes || [])) {
+      const [px, py] = b.pos, [sx, sy] = b.size;
+      x0 = Math.min(x0, px - sx); x1 = Math.max(x1, px + sx);
+      y0 = Math.min(y0, py - sy); y1 = Math.max(y1, py + sy);
+    }
     const span = Math.max(x1 - x0, y1 - y0, size);
     // the arm tips reach 1.73 ball diameters from a module centre each way
-    lookAt.set((x0 + x1) / 2, size * 0.6, -(y0 + y1) / 2);
-    radius = Math.min(3.0, Math.max(0.045, span * 1.35 + geos.TIP_OFF * 1.75));
+    lookAt.set((x0 + x1) / 2, Math.max(size * 0.6, (data.boxes && data.boxes.length ? 0.012 : size * 0.6)), -(y0 + y1) / 2);
+    radius = Math.min(3.0, Math.max(0.045, span * 1.25 + geos.TIP_OFF * 1.75));
     scene.fog.near = radius * 0.85;
     scene.fog.far = radius * 5.5;
     t = 0;
