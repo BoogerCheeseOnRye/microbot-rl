@@ -25,12 +25,12 @@ ASSETS = ("index.html", "app.css", "app.js", "stage.js", "three.module.min.js")
 TASKS = [
     dict(
         id="walk", label="Walk", sub="1 module · physical arms",
-        note=("One 25 mm module rows two hinged arms on the floor. "
+        note=("One 25 mm module moves with two hinged arms on the floor. "
               "Every move comes from arm-floor contact; there is no thruster and no lift."),
-        # No learned checkpoint for this arm shape yet: the old PPO policy was
-        # trained on the short-arm plant and is retired.  The live task uses the
-        # scripted physical row until a policy is trained on the correct shape.
-        env="single", steps=720, seed=3, ckpt=None,
+        # PPO policy trained on the corrected 86.6 mm arm plant (snapshot 300,
+        # selected on validation seeds 200-239).  It beats the scripted row on
+        # fresh seeds 400-499 (100/100 vs 94/100), so the live task uses it.
+        env="single", steps=720, seed=3, ckpt="checkpoints/single_walk_v2.pt",
     ),
 ]
 
