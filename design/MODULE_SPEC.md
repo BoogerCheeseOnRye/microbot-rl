@@ -1,5 +1,14 @@
 # Microbot module — build baseline, stress test, and prototype plan
 
+> **Update: live plant is ground-only arm traction.** `EnvConfig.arm_drive` is now
+> the default: there is no vertical thrust, no hover and no flight in the live
+> tasks. Modules row on the floor and can only apply force while grounded; the
+> Walk demo is a welded floor crawl and the Stack demo is removed from the app
+> because two-layer stacking needs a lift mechanism this plant does not have.
+> The thruster numbers below are retained as legacy reference for the earlier
+> 25 mm thruster build and for the `arm_drive=False` test branch. Arms are still
+> a planar traction abstraction, not separate articulated collision bodies.
+
 This is the mechanical, electrical and sensing target the RL plant assumes.
 `microbot_rl/config.py` is the source of truth: if a number changes here,
 change it there and retrain.
@@ -199,7 +208,8 @@ new policy. Do not claim the current observation works without tracking.
 - blocked thruster ports on interior modules;
 - sensor calibration, dropped packets and clock skew;
 - learned policies for every shape and task: only `block6` has a trained PPO
-  policy (`checkpoints/block6_25mm.pt`); the walk and stack demos are scripted.
+  policy (`checkpoints/block6_25mm.pt`, ground-plant behavior cloning plus PPO);
+  the walk demo is scripted and stacking is outside the ground-only baseline.
   The old 12.6 mm checkpoint is stale and must not be used.
 
 ## What is realistic and what is not

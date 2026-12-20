@@ -123,20 +123,24 @@ at the matching CDN build) and deploys it. To preview that build locally:
 
 The first command writes `docs/`; the second serves it.
 
-The Assemble button uses `checkpoints/block6_25mm.pt` (stored in the repo as 17
+The Assemble button uses `checkpoints/block6_25mm.pt` (stored in the repo as
 binary pieces `checkpoints/block6_25mm.pt.part-*`, stitched by the app when the
 full file is absent) only if it loads on the current plant, **and** forms the
 shape on probe seeds 7 and 0 within 1200 steps; otherwise it falls back to the
 scripted ground crawler and says so in the app.
-That checkpoint is a PPO policy trained earlier on the 25 mm thruster plant for
-`block6` (behavior-cloning warm start plus 80 PPO iterations, 40,960 steps). Run
-on the new ground-only arm plant, it stays at z <= 0.07 mm, passes both app probes
-(seeds 7 and 0) and forms 13/22 sampled seeds (7, 0 and 10-29) at 0.2 mm mean RMS
-when it forms. The seed 7 app rollout docks 7/7 at 0.18 mm RMS. Resuming PPO on
-the ground plant was tried (100 iterations at lr 3e-4, then a low-rate run); it
-degraded held-out success, so those checkpoints were not adopted. A pure PPO
-restart cannot make arms exist physically; the ground plant and a ground-aware
-training run are the prerequisite.
+That checkpoint is a ground-only PPO policy for `block6`. It starts from a
+128-unit behavior-cloning warm start of a local all-module version of the
+`GroundSequencer` drive law, with local avoidance of observed neighbours. The
+clone formed 25/40 validation seeds (200-239). A low-noise PPO fine-tune
+(120 iterations; value head isolated from the policy body) produced snapshot 80,
+which formed 29/40 validation seeds and passes both app probes (seeds 7 and 0)
+at about 0.2-0.3 mm mean RMS. On fresh held-out seeds 400-499 it forms 75/100
+blocks, against 67/100 for the previous checkpoint, with mean RMS 4.01 mm versus
+6.31 mm and maximum underside height 0.15 mm. Across held-out seeds 100-199,
+300-399 and 400-499 it forms 217/300 versus 210/300 for the previous checkpoint.
+A longer PPO fine-tune (300 more iterations) did not beat snapshot 80 on
+validation and was not adopted. Arms remain a planar traction abstraction; there
+is no vertical thrust and no flight.
 
 ## What is simulated
 
@@ -159,8 +163,8 @@ training run are the prerequisite.
   0.7° yaw and 1.0 mm height, so the weld freezes a seated pose.
 - **EPM latches**: finite hold strength of 1.0 N force and 8 mN·m bending/peel
   load per face (0.4 N shear); the sim breaks any weld whose constraint load
-  exceeds those limits. This is what limits cluster acceleration and lets a
-  12.3 g module carry loads, instead of an infinite rigid weld.
+  exceeds those limits. This is what lets a 12.3 g module carry a 2×2×2 cube
+  and limits cluster acceleration, instead of an infinite rigid weld.
 - **Loop-closing links** (both balls already in one welded cluster) latch by
   contact with the small bend the welds built in: up to 1.6 mm radial gap,
   2.0 mm sideways, 1.0 mm height and 2.3° yaw.
@@ -176,7 +180,7 @@ training run are the prerequisite.
 Verified locally on the current 25 mm ground-only plant (arm crawl, no snap):
 the app seed 7 Walk rollout moves the welded line to the goal in 1.73 s (207
 steps), docked 3/3, `formed` true; the Assemble rollout uses the PPO checkpoint,
-docks 7/7 at 0.18 mm RMS, `formed` true over 10.0 s (1200 steps). Across every
+docks 7/7 at 0.25 mm RMS, `formed` true over 10.0 s (1200 steps). Across every
 recorded frame the maximum module underside height is 0.02 mm for Walk and
 0.07 mm for Assemble, and every exported frame has z present; there is no lift,
 hover or airborne phase. The viewer draws no thruster jets. Arms slope down to
@@ -192,15 +196,13 @@ claims were for the old thruster plant and do not apply to this ground build.
 
 The live plant is ground-only: arms are a planar traction abstraction (not
 separate articulated MuJoCo bodies), there is no vertical thrust/hover, and the
-viewer shows no jets. Walk is scripted arm crawl; Assemble uses the retained PPO
-checkpoint and passes its two app probes, though its held-out ground-plant
-success is 13/22 on the sampled seeds (it was trained on the earlier thruster
-plant, and the resumed ground-plant PPO runs did not beat it). The Stack demo is
+viewer shows no jets. Walk is scripted arm crawl; Assemble uses the adopted
+ground-plant PPO checkpoint and passes its two app probes. That checkpoint was
+selected only on validation seeds 200-239; on fresh held-out seeds 400-499 it
+forms 75/100 blocks versus 67/100 for the previous checkpoint. The Stack demo is
 removed from the app because stacking needs a lift mechanism this plant does not
-have. If you want reliable ground-plant PPO, the next step is a ground-aware
-warm start (behavior cloning from `GroundSequencer`) plus PPO. The current
-observation still assumes external motion capture; an onboard-only swarm is not
-solved.
+have. The current observation still assumes external motion capture; an
+onboard-only swarm is not solved.
 See `design/MODULE_SPEC.md` for what is realistic at this scale, what is not,
 and the 2-10 module prototype plan that can falsify the remaining numbers.
 
