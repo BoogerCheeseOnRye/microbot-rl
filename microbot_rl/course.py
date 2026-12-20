@@ -90,8 +90,9 @@ class CourseGait:
     REACH = 0.011
     STOP = 0.0045
 
-    def __init__(self, cfg: SingleWalkConfig, waypoints=None):
+    def __init__(self, cfg: SingleWalkConfig, waypoints=None, climb_from: float = 0.185):
         self.cfg = cfg
+        self.climb_from = climb_from
         self.wp = [tuple(w) for w in (waypoints or COURSE_WAYPOINTS)]
         self.k = 0
         self.i = 0
@@ -121,7 +122,7 @@ class CourseGait:
         self.prev = (x, y)
         dx, dy = tx - x, ty - y
         d = math.hypot(dx, dy)
-        self.climb = tx >= 0.185
+        self.climb = tx >= self.climb_from
         err = wrap(math.atan2(dy, dx) - yaw)
         if self.i == len(self.wp) - 1 and d <= self.STOP:
             self.mode = "hold"
