@@ -54,7 +54,7 @@ export async function createStage({ canvas, wrap }) {
     new THREE.MeshStandardMaterial({ color: 0x0f1621, roughness: 0.92, metalness: 0.04 })
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.position.y = -0.0002;
+  ground.position.y = -0.00002;
   scene.add(ground);
   let grid = null;
 
@@ -67,16 +67,16 @@ export async function createStage({ canvas, wrap }) {
   // 25 mm on the build baseline).  The arm axis is local +-Z here, which is
   // sim local +-Y.  Arms are visual only; hardware folds them inside the ball.
   function buildGeometry(size) {
-    const BALL_R = size * 0.500;        // ball radius = half the ball diameter
-    const BULB_R = size * 0.357;        // rounded arm base (4.5 mm)
-    const BULB_OFF = size * 0.512;      // bulb centre (6.45 mm from centre)
-    const ROOT_OFF = size * 0.643;      // octagonal taper root (8.1 mm)
-    const TIP_OFF = size * 1.732;       // nose centre / arm tip (21.83 mm: 1.5x)
-    const R0 = size * 0.381;            // taper half-width at root, corner
-    const R1 = size * 0.148;            // taper half-width at tip, corner
+    const BALL_R = size * 0.500;        // ball radius = half the ball diameter (12.5 mm)
+    const BULB_R = size * 0.180;        // rounded arm base (4.5 mm)
+    const BULB_OFF = size * 0.258;      // bulb centre (6.45 mm from centre)
+    const ROOT_OFF = size * 0.324;      // octagonal taper root (8.1 mm)
+    const TIP_OFF = size * 0.873;       // nose centre / arm tip (21.83 mm; 43.65 mm tip to tip)
+    const R0 = size * 0.192;            // taper half-width at root, corner (4.8 mm)
+    const R1 = size * 0.0744;           // taper half-width at tip, corner (1.86 mm)
     const P_LEN = (TIP_OFF - ROOT_OFF) / 0.5;   // taper runs root -> tip
-    const SEAM_R = size * 0.355;        // latch seam ring
-    const SEAM_OFF = size * 0.576;
+    const SEAM_R = size * 0.1788;       // latch seam ring (4.47 mm)
+    const SEAM_OFF = size * 0.2904;
 
     // the prism mesh spans root..tip: its narrow end is at +Z
     const prism = new THREE.CylinderGeometry(R1, R0, TIP_OFF - ROOT_OFF, 8, 1, false, Math.PI / 8);
@@ -84,7 +84,7 @@ export async function createStage({ canvas, wrap }) {
     prism.translate(0, 0, (ROOT_OFF + TIP_OFF) / 2);
 
     // torus lies in the XY plane with its axis along Z: ready for the arm axis
-    const seam = new THREE.TorusGeometry(SEAM_R, size * 0.0095, 6, 44);
+    const seam = new THREE.TorusGeometry(SEAM_R, size * 0.0048, 6, 44);
 
     // nose is a slightly flattened sphere (old art: nose.scale.x = 0.62)
     const nose = new THREE.SphereGeometry(R1, 12, 8);
@@ -111,15 +111,15 @@ export async function createStage({ canvas, wrap }) {
           g.scale(1, 1, 0.62);
           return g;
         })(),
-        seam: new THREE.TorusGeometry(SEAM_R, size * 0.0095, 3, 12),
+        seam: new THREE.TorusGeometry(SEAM_R, size * 0.0048, 3, 12),
         shadow: (() => {
           const g = new THREE.CircleGeometry(BALL_R * 1.45, 8);
           g.rotateX(-Math.PI / 2);
           return g;
         })(),
       },
-      BALL_R, BULB_R, ROOT_OFF, TIP_OFF, SEAM_OFF,
-      R0, R1, SEAM_R, SEAM_T: size * 0.0095,
+      BALL_R, BULB_R, BULB_OFF, ROOT_OFF, TIP_OFF, SEAM_OFF,
+      R0, R1, SEAM_R, SEAM_T: size * 0.0048,
     };
 
     // Instance colours multiply a white base colour, so the docked tint can
@@ -232,9 +232,9 @@ export async function createStage({ canvas, wrap }) {
   }
 
   const COL = {
-    ballFree: new THREE.Color(0x0a0b0e), ballDocked: new THREE.Color(0x111620),
-    armFree: new THREE.Color(0x0b0d11), armDocked: new THREE.Color(0x131a24),
-    seamFree: new THREE.Color(0x0e2730), seamDocked: new THREE.Color(0x4fd8f0),
+    ballFree: new THREE.Color(0x121824), ballDocked: new THREE.Color(0x111620),
+    armFree: new THREE.Color(0x2a3648), armDocked: new THREE.Color(0x131a24),
+    seamFree: new THREE.Color(0x1b4b5c), seamDocked: new THREE.Color(0x4fd8f0),
   };
   const ARM_Z = new THREE.Vector3(0, 0, 1);
   const armDir3 = new THREE.Vector3();
@@ -388,7 +388,7 @@ export async function createStage({ canvas, wrap }) {
       return false;
     };
 
-    const maxExt = size * 0.238;      // visual arm slide
+    const maxExt = size * 0.08;       // legacy visual arm slide (physical scenes use f.d)
 
     for (let m = 0; m < n; m++) {
       const p = f.m[m];
@@ -403,7 +403,7 @@ export async function createStage({ canvas, wrap }) {
       // shadow stays on the floor and grows with altitude
       const lift = Math.max(0, z0);
       const sc = 1 + lift * 10;
-      writeTRS(shArr, m * 16, 1, 0, cx, 0.0005, cz, sc, 1, sc);
+      writeTRS(shArr, m * 16, 1, 0, cx, 0.00008, cz, sc, 1, sc);
 
       const on = latched.has(m);
       const cmd = f.a && f.a.length > m ? f.a[m] : null;
@@ -447,9 +447,28 @@ export async function createStage({ canvas, wrap }) {
       const nominalSlide = state.ext * maxExt;
       const hideNear = nearBuckets ? nearAny(m) : false;
 
+      const physDirs = f.d && f.d[m] ? f.d[m] : null;
       for (let a = 0; a < 2; a++) {
         const side = a === 0 ? 1 : -1;          // sim local y sign
         const idx = 2 * m + a;
+        if (physDirs) {
+          // Real arm direction from the MuJoCo plant, in sim coordinates (x, y, z).
+          const sv = physDirs[a];
+          const dirx = sv[0], diry = sv[2], dirz = -sv[1];
+          armDir3.set(dirx, diry, dirz);
+          armQuat.setFromUnitVectors(ARM_Z, armDir3);
+          const put = (arr, base) => {
+            armPos.set(cx + dirx * base, yy + diry * base, cz + dirz * base);
+            armScale.set(1, 1, 1);
+            armMat.compose(armPos, armQuat, armScale);
+            armMat.toArray(arr, idx * 16);
+          };
+          put(bulbArr, geos.BULB_OFF);
+          put(prismArr, 0);
+          put(noseArr, geos.TIP_OFF);
+          put(seamArr, geos.SEAM_OFF);
+          continue;
+        }
         let wantStow = hideNear ? 1 : stowT[idx];
         if (useExact && !wantStow && armHits(m, side, nominalSlide, 1, row)) wantStow = 1;
         state.stow[a] += (wantStow - state.stow[a]) * 0.3;
@@ -484,7 +503,7 @@ export async function createStage({ canvas, wrap }) {
           armMat.toArray(arr, idx * 16);
         };
         put(bulbArr, geos.BULB_OFF);
-        put(prismArr, 0);            // geometry already sits at root..tip
+        put(prismArr, slide);        // prism follows slide so no gap opens at the nose
         put(noseArr, geos.TIP_OFF);  // nose mesh is pre-flattened
         put(seamArr, geos.SEAM_OFF);
       }
@@ -528,6 +547,7 @@ export async function createStage({ canvas, wrap }) {
     grid = new THREE.GridHelper(groundSize, 96, 0x2a3b4f, 0x18222e);
     grid.material.transparent = true;
     grid.material.opacity = 0.6;
+    grid.position.y = 0.00002;
     scene.add(grid);
 
     for (const target of data.targets) {
@@ -584,8 +604,8 @@ export async function createStage({ canvas, wrap }) {
   }
 
   // ---- camera --------------------------------------------------------------
-  let az = 0.72;
-  let el = 0.52;
+  let az = 1.15;   // default view looks across the arms so both are visible
+  let el = 0.48;
   let radius = 0.12;
   const lookAt = new THREE.Vector3(0, 0.008, 0);
 
