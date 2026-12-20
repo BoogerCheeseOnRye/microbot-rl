@@ -114,7 +114,7 @@ pre-rendered as video. three.js is not vendored: the build fetches three 0.160 o
 through `microbot_rl.deps` and verifies its sha256.
 
 The same page is published on GitHub Pages by `.github/workflows/pages.yml`: on
-every push to `main` it installs the package, records the three rollouts, copies
+every push to `main` it installs the package, records the two live rollouts, copies
 the page into a static site with `microbot_rl.pages` (its three.js import points
 at the matching CDN build) and deploys it. To preview that build locally:
 
