@@ -6,11 +6,14 @@
 > MuJoCo bodies on yaw and pitch joints, and the only actuators are the four arm
 > servos. The ball rests on the floor under gravity; no force is applied directly
 > to it and there is no vertical actuator, thruster or lift force. The arm art is
-> corrected to the compact 43.65 mm tip-to-tip design and the viewer reads the
-> actual MuJoCo arm directions, so no part floats or detaches. The core keeps
+> corrected to the film microbot spindle at 25 mm ball size: 86.6 mm tip to tip,
+> 3.46 : 1 long to wide. The viewer reads the actual MuJoCo arm directions and
+> the mesh follows the capsule, so no part floats or detaches. The core keeps
 > slide x/y/z and hinge yaw (4 DOF) and does not roll or tip in this plant. The
-> thruster numbers below are retained as legacy reference for the retired
-> 25 mm thruster build and the `arm_drive=False` test branch.
+> live Walk recording uses the scripted physical row; the old PPO checkpoint was
+> trained on the earlier short-arm shape and is retired. The thruster numbers
+> below are retained as legacy reference for the retired 25 mm thruster build and
+> the `arm_drive=False` test branch.
 
 This is the mechanical, electrical and sensing target the RL plant assumes.
 `microbot_rl/config.py` is the source of truth: if a number changes here,
@@ -147,7 +150,7 @@ face-gap sensors, IMU and neighbour messages, and a retrain.
 | Mass | **12.3 g** (sphere 8.18 cm³ at 1500 kg/m³) | `module_density` |
 | Collision shape | sphere radius 12.5 mm | `model.py` |
 | Lattice | up to 6 neighbours (±x, ±y, ±z) | `Lattice.adjacent` |
-| Arms | two hinged physical capsules; tip 21.825 mm from centre, **43.65 mm tip to tip**; capsule radius 2.5 mm; yaw +/-1.4 rad, pitch -0.9 to +0.7 rad | `SingleWalkConfig`, `single.py` |
+| Arms | two hinged physical capsules; tip 43.32 mm from centre, **86.6 mm tip to tip = 3.46 x ball diameter**; capsule/nose radius 3.67 mm; shoulder 17.9 mm across; yaw +/-1.4 rad, pitch -0.55 to +0.7 rad | `SingleWalkConfig`, `single.py` |
 | Floor friction | µ = 0.20 | `floor_friction` |
 | Shell friction | µ = 0.08 (smooth graze; keyed pads grip only in the funnel) | `bond_friction` |
 | Yaw inertia | 7.7×10⁻⁷ kg·m² ball + 1×10⁻⁷ armature | `model.py` |
@@ -157,15 +160,15 @@ face-gap sensors, IMU and neighbour messages, and a retrain.
 | Parameter | Value | Note |
 |---|---|---|
 | Ball | 25 mm sphere, 11.3 g core + 2 x 0.5 g arms | 12.3 g total |
-| Arm geometry | tip 21.825 mm from centre, 43.65 mm tip to tip, capsule radius 2.5 mm | matches the film-arm spec at 25 mm ball scale |
-| Arm joints | yaw +/-1.4 rad, pitch -0.9 to +0.7 rad | 2 hinges per arm, 4 servos total |
-| Servo limits | yaw 1.5 mN m, pitch 0.4 mN m | position servos, no force on the ball |
+| Arm geometry | tip 43.32 mm from centre, 86.6 mm tip to tip (3.46 : 1), capsule/nose radius 3.67 mm; bulb 17.9 mm across at 12.8 mm, taper root 18.2 mm across at 16.1 mm | film microbot / print proportions at 25 mm ball scale; matches the viewer |
+| Arm joints | yaw +/-1.4 rad, pitch -0.55 to +0.7 rad | 2 hinges per arm at the ball centre, 4 servos total; tip touches floor at pitch -0.225 rad |
+| Servo limits | yaw 6 mN m, pitch 6 mN m | position servos, no force applied directly to the ball |
 | Friction | ball shell 0.08, rubber arm tip 1.2 | ball floor contact and arm tip floor grip |
 | Core DOF | slide x, y, z + hinge yaw | gravity holds ball on floor; no roll/tip |
 | Contact height | underside about -0.04 to -0.16 mm at rest | tiny solver compliance, no air gap |
-| Policy | PPO from scratch, 4 joint targets, 18 observations | `train_single.py` |
-| Validation | 40/40 seeds 200-239, goal error 9.5 mm, max underside height 1.17 mm during rowing | selected snapshot iteration 300 |
-| Fresh held-out | 98/100 seeds 400-499, goal error 9.8 mm, max underside height 1.20 mm | seeds not used for selection |
+| Policy | scripted physical row (`RowGait`), 4 joint targets; plant is 18 observations / 4 actions | old PPO checkpoint is for the short-arm shape and is retired |
+| Validation | 38/40 seeds 200-239, goal error 9.9 mm, max underside height 0.11 mm | scripted row, no training |
+| Fresh held-out | 94/100 seeds 400-499, goal error 10.0 mm, max underside height 0.11 mm | misses drift in Y; the row pushes along +X only |
 
 The legacy multi-module plant and its thruster numbers below are kept for
 archive/reference. They are not used by the live app or the new training entry
@@ -231,9 +234,10 @@ new policy. Do not claim the current observation works without tracking.
 - blocked thruster ports on interior modules;
 - sensor calibration, dropped packets and clock skew;
 - learned policies for multi-module assembly: the old `block6` training and
-  checkpoint are retired; the only live learned policy is the one-module walker
-  (`checkpoints/single_walk.pt`, PPO from scratch); the old 12.6 mm checkpoint is
-  stale and must not be used.
+  checkpoint are retired; the old one-module PPO checkpoint
+  (`checkpoints/single_walk.pt`) was trained on the short-arm shape and is stale
+  for the corrected 86.6 mm arms; the old 12.6 mm checkpoint is stale and must
+  not be used; no policy has been trained on the corrected arm yet.
 
 ## What is realistic and what is not
 
