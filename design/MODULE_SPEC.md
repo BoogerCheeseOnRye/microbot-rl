@@ -10,11 +10,19 @@
 > 3.46 : 1 long to wide. The viewer reads the actual MuJoCo arm directions and
 > the mesh follows the capsule, so no part floats or detaches. The core keeps
 > slide x/y/z and hinge yaw (4 DOF) and does not roll or tip in this plant. The
-> live Walk recording uses the PPO policy `checkpoints/single_walk_v2.pt`, trained
-> on the corrected 86.6 mm arms (snapshot 300, selected on validation seeds
-> 200-239). It beats the scripted row on fresh seeds 400-499 (100/100 vs 94/100),
-> so it is the live policy. The old short-arm PPO checkpoint is retired. The
-> thruster numbers
+> live Walk recording uses the PPO policy `checkpoints/single_walk_v3.pt`,
+> retrained on the corrected 86.6 mm arms with a capped arm press (0.05 rad max,
+> about 24 mN per tip, below the ball weight so the arms cannot lift the ball).
+> Snapshot 350 was selected on validation seeds 200-239 with a grounded-row gate
+> (max underside height <= 0.35 mm, repeated arm-floor contact) and it passes the
+> gate on all 40 validation seeds and all 100 fresh seeds 400-499. On fresh seeds
+> it reaches the goal 100/100 against 94/100 for the scripted row, with max
+> underside rise 0.22 mm (scripted 0.12 mm) and an arm tip on the floor for 78%
+> of each run. The old PPO `single_walk_v2.pt`, which hopped up to 2.15 mm and
+> glided, is retired. The app also has a scripted Course task (two posts, two
+> 3 mm steps, 6 mm platform) on the same plant; it is not a trained policy and it
+> uses a separate config with stronger press (0.55 rad limit) to climb the steps.
+> The old short-arm PPO checkpoint is retired. The thruster numbers
 > below are retained as legacy reference for the retired 25 mm thruster build and
 > the `arm_drive=False` test branch.
 
@@ -169,9 +177,12 @@ face-gap sensors, IMU and neighbour messages, and a retrain.
 | Friction | ball shell 0.08, rubber arm tip 1.2 | ball floor contact and arm tip floor grip |
 | Core DOF | slide x, y, z + hinge yaw | gravity holds ball on floor; no roll/tip |
 | Contact height | underside about -0.04 to -0.16 mm at rest | tiny solver compliance, no air gap |
-| Policy | live: PPO policy `checkpoints/single_walk_v2.pt` (snapshot 300 of 450 iterations); scripted row (`RowGait`) kept as baseline; plant is 18 observations / 4 actions | PPO selected on validation seeds 200-239, then beat the scripted row on fresh seeds 400-499 (100/100 vs 94/100) |
-| Validation (seeds 200-239) | PPO: 40/40 reach, goal error 8.4 mm, 24.2 ticks, max underside 2.15 mm. Scripted: 38/40, 9.9 mm, 184 ticks, max underside 0.12 mm | PPO snapshot 300 |
-| Fresh held-out (seeds 400-499) | PPO: 100/100 reach, goal error 8.6 mm, 24.7 ticks, max underside 2.15 mm. Scripted: 94/100, 10.0 mm, 222 ticks, max underside 0.12 mm | PPO adds a push-off bounce (up to 2.15 mm, gravity brings it back) and slides to the goal; scripted misses drift in Y |
+| Press cap | max pitch action = contact_pitch - 0.05 rad | about 24 mN per tip, 48 mN for two tips < 121 mN weight; arms cannot lift the ball |
+| Grounded-row gate | max underside <= 0.35 mm, >= 25 contact ticks (>= 15% of run), and (>= 3 contact phases or >= 35% contact time) | rejects push-off-then-glide policies |
+| Policy | live: PPO policy `checkpoints/single_walk_v3.pt` (snapshot 350 of 350 iterations, capped press); scripted row (`RowGait`) kept as baseline; plant is 18 observations / 4 actions | PPO selected on validation seeds 200-239 with the stance gate on all seeds, then beat the scripted row on fresh seeds 400-499 (100/100 vs 94/100) |
+| Validation (seeds 200-239) | PPO v3: 40/40 reach, gate 40/40, goal error 9.15 mm, 60.3 ticks, max underside 0.21 mm, arm contact 47 ticks (0.78 of run, 1 phase). Scripted: 38/40, 9.9 mm, 215 ticks, 0.12 mm, 63 ticks (0.28 of run, 4.1 phases) | PPO snapshot 350 |
+| Fresh held-out (seeds 400-499) | PPO v3: 100/100 reach, gate 100/100, goal error 9.44 mm, 60.0 ticks, max underside 0.22 mm, arm contact 47 ticks (0.78 of run, 1 phase). Scripted: 94/100, 10.0 mm, 222 ticks, 0.12 mm, 66 ticks (0.28 of run, 4.3 phases) | PPO keeps arms on the floor and rows in one long contact phase; scripted lifts arms each stroke and misses drift in Y |
+| Course task (scripted) | seeds 3-12: 10/10 reach, settled goal error 5.1 mm, 760 ticks (6.3 s), 14.8 contact phases | flat floor up to x=165 mm: max underside 0.10 mm; climbing the two 3 mm risers lifts the module up to 13.6 mm with a 0.30 rad press |
 
 The legacy multi-module plant and its thruster numbers below are kept for
 archive/reference. They are not used by the live app or the new training entry
@@ -240,8 +251,11 @@ new policy. Do not claim the current observation works without tracking.
   checkpoint are retired; the old one-module PPO checkpoint
   (`checkpoints/single_walk.pt`) was trained on the short-arm shape and is stale
   for the corrected 86.6 mm arms; the old 12.6 mm checkpoint is stale and must
-  not be used. The current live policy (`checkpoints/single_walk_v2.pt`, PPO
-  snapshot 300) is trained on the corrected 86.6 mm arms.
+  not be used. The current live Walk policy (`checkpoints/single_walk_v3.pt`,
+  PPO snapshot 350) is trained on the corrected 86.6 mm arms with the capped
+  press and passes the grounded-row gate. The Course task is scripted, not a
+  learned policy; the retired hop-slide checkpoint (`checkpoints/single_walk_v2.pt`)
+  must not be used as the live Walk policy.
 
 ## What is realistic and what is not
 
