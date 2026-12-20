@@ -1,0 +1,245 @@
+{
+  "unit": "mm",
+  "engine": "manifold",
+  "parts": {
+    "ball_shell_top": {
+      "file": "stl/ball_shell_top.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 5152,
+      "volume_mm3": 548.8,
+      "mass_g_each": 0.554,
+      "qty": 1,
+      "bounds_min": [
+        -12.1,
+        -12.47,
+        0.0
+      ],
+      "bounds_max": [
+        12.1,
+        12.3,
+        12.5
+      ],
+      "extent_xyz_mm": [
+        24.2,
+        24.77,
+        12.5
+      ]
+    },
+    "ball_shell_bottom": {
+      "file": "stl/ball_shell_bottom.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 5400,
+      "volume_mm3": 547.4,
+      "mass_g_each": 0.553,
+      "qty": 1,
+      "bounds_min": [
+        -12.1,
+        -12.3,
+        -12.47
+      ],
+      "bounds_max": [
+        12.1,
+        12.47,
+        0.0
+      ],
+      "extent_xyz_mm": [
+        24.2,
+        24.77,
+        12.47
+      ]
+    },
+    "chassis_core": {
+      "file": "stl/chassis_core.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 1282,
+      "volume_mm3": 247.4,
+      "mass_g_each": 0.25,
+      "qty": 1,
+      "bounds_min": [
+        -8.6,
+        -4.0,
+        -3.6
+      ],
+      "bounds_max": [
+        8.6,
+        4.0,
+        3.6
+      ],
+      "extent_xyz_mm": [
+        17.2,
+        8.0,
+        7.2
+      ]
+    },
+    "gimbal": {
+      "file": "stl/gimbal.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 1252,
+      "volume_mm3": 157.0,
+      "mass_g_each": 0.159,
+      "qty": 2,
+      "bounds_min": [
+        -2.5,
+        -2.6,
+        -4.0
+      ],
+      "bounds_max": [
+        4.2,
+        11.75,
+        4.4
+      ],
+      "extent_xyz_mm": [
+        6.7,
+        14.35,
+        8.4
+      ]
+    },
+    "arm_shell": {
+      "file": "stl/arm_shell.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 1628,
+      "volume_mm3": 1492.3,
+      "mass_g_each": 1.507,
+      "qty": 2,
+      "bounds_min": [
+        -9.1,
+        -2.0,
+        -9.1
+      ],
+      "bounds_max": [
+        9.1,
+        43.32,
+        9.1
+      ],
+      "extent_xyz_mm": [
+        18.2,
+        45.32,
+        18.2
+      ]
+    },
+    "gear_pinion_8T": {
+      "file": "stl/gear_pinion_8T.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 416,
+      "volume_mm3": 15.0,
+      "mass_g_each": 0.015,
+      "qty": 4,
+      "bounds_min": [
+        -2.58,
+        -2.58,
+        -0.8
+      ],
+      "bounds_max": [
+        2.58,
+        2.58,
+        0.8
+      ],
+      "extent_xyz_mm": [
+        5.15,
+        5.15,
+        1.6
+      ]
+    },
+    "gear_12T": {
+      "file": "stl/gear_12T.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 432,
+      "volume_mm3": 39.6,
+      "mass_g_each": 0.04,
+      "qty": 2,
+      "bounds_min": [
+        -3.58,
+        -3.58,
+        -0.8
+      ],
+      "bounds_max": [
+        3.58,
+        3.58,
+        0.8
+      ],
+      "extent_xyz_mm": [
+        7.15,
+        7.15,
+        1.6
+      ]
+    },
+    "gear_23T": {
+      "file": "stl/gear_23T.stl",
+      "material": "PA12 SLS",
+      "watertight": true,
+      "winding_consistent": true,
+      "bodies": 1,
+      "faces": 1044,
+      "volume_mm3": 178.8,
+      "mass_g_each": 0.181,
+      "qty": 2,
+      "bounds_min": [
+        -6.33,
+        -6.31,
+        -1.2
+      ],
+      "bounds_max": [
+        6.33,
+        6.32,
+        1.2
+      ],
+      "extent_xyz_mm": [
+        12.67,
+        12.64,
+        2.4
+      ]
+    }
+  },
+  "fit": {
+    "yaw_motor_x": 5.0,
+    "yaw_motor_body_max_r": 11.75,
+    "ball_inner_r": 11.8,
+    "yaw_pinion_z_span": [
+      7.4,
+      9.0
+    ],
+    "yaw_pinion_max_r": 11.72,
+    "motor_body_length_nominal_mm": 16.0,
+    "motor_body_length_actual_mm": 16.4,
+    "yaw_motor_body_max_r_actual": 11.89,
+    "yaw_pinion_max_r_actual": 11.87,
+    "radial_interference_actual_mm": 0.09,
+    "yaw_gear_center_distance": 5.0,
+    "yaw_ratio": 1.5,
+    "pitch_motor_y": 7.75,
+    "pitch_gear_center_distance": 7.75,
+    "pitch_ratio": 2.875,
+    "pitch_motor_envelope_max_r": 13.4,
+    "ball_outer_r": 12.5,
+    "motor_stall_mNm_at_5V": 8.17,
+    "yaw_stall_mNm_at_output": 9.81,
+    "pitch_stall_mNm_at_output": 18.8,
+    "yaw_no_load_rad_s_at_5V": 145.4,
+    "pitch_no_load_rad_s_at_5V": 75.9
+  },
+  "printed_mass_g": 5.19,
+  "motor_mass_g": 4.8,
+  "electronics_estimate_g": 2.0,
+  "ballast_needed_g": 0.31
+}
