@@ -5,15 +5,51 @@ plant, PPO, checkpoints, rendered rollouts, an ONNX export, and a task-button
 three.js app.
 
 **Live 3D lab:** https://boogercheeseonrye.github.io/microbot-rl/ - open it in a
-browser, press Walk, and watch the recorded ground rollout play in 3D.
+browser, press a task, and watch the recorded one-module rollout play in 3D.
 
-**Status: the old multi-module block6 training is retired.** The live app has
-two tasks, both with one 25 mm module whose two arms are real hinged MuJoCo
-bodies: **Walk** (row on the floor to a goal) and **Course** (row around two
-posts, climb two 3 mm steps and stop on a 6 mm platform). The old block6
-checkpoint and Assemble demo were removed from the app. The earlier
-thruster/flight plant is also retired: this plant has no thrusters, no vertical
-actuator and no lift force.
+**Status: five tasks on one physical module.**  The live app has Walk (PPO on
+the flat floor) and four scripted tasks on the same 25 mm / 86.6 mm plant:
+Course (posts + steps), Bridge (raised 36 mm bridge), Jump (25 mm gap hop) and
+Gauntlet (0.79 m course with two bridges and two hops).  The old multi-module
+block6 training and Assemble demo are retired; the earlier thruster/flight plant
+is retired too: this plant has no thrusters, no vertical actuator and no lift.
+
+## New scripted tasks: Bridge, Jump and Gauntlet
+
+`microbot_rl/tasks.py` adds three tasks on the same physical plant.  They are
+scripted gaits, not PPO policies.  All use the 0.55 rad press limit, a 6 mm
+success radius, no underside height failure, and seeds 3-12 for gates.
+
+| Task | Obstacles | Gate result (10 seeds) | Measured highlights |
+|---|---|---|---|
+| Bridge | 3 mm step, 36 mm wide x 6 mm bridge, goal on far end (0.33 m) | **10/10** | 5.35 mm settled error; 552-649 ticks; max abs(y) on deck 1.84 mm; deck underside 5.70 mm |
+| Jump | 3 mm step, 25 mm gap between 6 mm decks 100/110 mm wide, goal 0.25 m | **10/10** | 5.43 mm; 625-1986 ticks; gap min underside 6.23-7.37 mm; peak 15.89 mm; 8-13 arm-floor ticks in gap |
+| Gauntlet | 3 posts, 3 mm step, two 36 mm x 6 mm bridges, two 30 mm gaps, goal 0.735 m (about 0.79 m path) | **10/10** | 5.37 mm; 1619-1915 ticks; gaps 6.04-8.19 mm; bridge abs(y) 8.49/5.91 mm; peak 15.91 mm; 9-15 arm-floor ticks per gap |
+
+- **Gap hop:** 84 ticks (0.70 s): 24 center, 16 sweep back to yaw -0.8 rad with
+  arms raised, 2 press, 30 sweep both arms to +1.2 rad, 12 hold.  It lifts the
+  ball underside to about 15.9 mm and carries it about 55 mm across the gap.
+  On launch decks narrower than about 52 mm the 86.6 mm arms miss the deck and
+  the jump fails; the Jump launch deck is 100 mm wide.
+- **Precision staging:** `FineGait` is a small-stroke closed-loop rower that
+  aligns to (x, y, yaw) = (0.110 m, 0, 0) with about 1.5 mm / 1.5 degree accuracy
+  before the open-loop hop.  `TaskEnv` in `tasks.py` clips the goal-error
+  observation at +/-60 for the long tasks (Walk/Course keep +/-10); PPO Walk
+  v3 is unchanged: 100/100 reach and gate on fresh seeds 400-499, 9.44 mm,
+  0.219 mm max rise.
+- **Honest hop limit:** this is a vault-leap, not free flight.  The ball
+  underside clears the lower floor by at least 6.04 mm over every tested gap
+  and clears the 6 mm deck level by 0.04-2.19 mm, but the long arm tips still
+  touch the lower floor inside the gap for 8-15 ticks during the push.  The
+  gate checks underside clearance (>= 4 mm) and reports the arm contact; it
+  does not claim zero contact.
+- **Jump tail:** after landing, Jump holds the arms at contact (zero action);
+  a pressed hold pushed the ball back 2-4 mm off the 6 mm goal.  Bridge and
+  Gauntlet settle at 5.0-5.9 mm with the gentle pressed hold.
+- **No PPO for the new tasks.**  Only Walk is trained.  Ten-task catalogue,
+  gates, geometry and five roadmap tasks are in
+  [`design/TRAINING_TASKS.md`](design/TRAINING_TASKS.md); the 14-step planning
+  record is [`design/PLAN.md`](design/PLAN.md).
 
 The live Walk recording uses a **PPO policy retrained on the corrected 86.6 mm
 arms with a capped arm press** (`checkpoints/single_walk_v3.pt`, snapshot 350).
@@ -191,14 +227,23 @@ From the repo root (any Python >= 3.10):
     .venv/bin/python -m microbot_rl.app
     .venv/bin/python tools/serve.py --port 3000 --dir runs
 
-Step 3 builds `runs/index.html`, `runs/scenes/walk.json` and
-`runs/scenes/course.json`; step 4 serves it.
+Step 3 builds `runs/index.html`, `runs/tasks.json` and five scenes under
+`runs/scenes/`; step 4 serves it.
 
-The app is one page with two task buttons: Walk plays the PPO rollout (0.53 s
-row + 1 s settle), Course plays the scripted obstacle-course rollout (7.44 s).
-Both have an arm-contact indicator, a timeline and orbit controls. Nothing is
+The app is one page with five task buttons (keys 1-5): Walk plays the PPO
+rollout (1.52 s including settle), Course 7.44 s, Bridge 5.60 s, Jump 6.53 s
+and Gauntlet 15.32 s.  All five scenes reach their goals in the built app.
+Each has an arm-contact indicator, a timeline and orbit controls. Nothing is
 pre-rendered as video. three.js is not vendored: the build fetches three 0.160
 once through `microbot_rl.deps` and verifies its sha256.
+
+Check the three new tasks directly:
+
+    PYTHONPATH=. .venv/bin/python -m microbot_rl.tasks
+
+Rebuild the bench hardware CAD, STL files and checks:
+
+    PYTHONPATH=. .venv/bin/python hardware/build_cad.py
 
 Check the scripted baseline directly:
 
@@ -231,11 +276,15 @@ loaded or listed on the site. The retired 12.6 mm thruster draft is described in
 - `microbot_rl/config.py` - configuration, including `SingleWalkConfig`
 - `microbot_rl/single.py` - one-module physical MuJoCo plant, scripted row, scene export
 - `microbot_rl/course.py` - obstacle course (posts + steps), scripted waypoint gait, course scene
+- `microbot_rl/tasks.py` - Bridge, Jump and Gauntlet geometry, FineGait/JumpGait/GauntletGait, 10-seed gates, scene export
+- `hardware/` - v0 tethered bench design: `build_cad.py`, `stl/` (8 files, generated locally or by CI), `preview.jpg`, `cad_report.json`, `bom.csv`, `WIRING.md`, `README.md`
+- `design/PLAN.md` - 14-step planning record and decisions
+- `design/TRAINING_TASKS.md` - 5 live tasks + 5 roadmap tasks, exact gates and limits
 - `microbot_rl/train_single.py` - PPO training, stance gate and validation for the walker
 - `microbot_rl/model.py`, `env.py`, `walk.py` - legacy multi-module plant (archive)
 - `microbot_rl/policy.py`, `ppo.py`, `normalizer.py` - shared learning stack
 - `microbot_rl/evaluate.py` - checkpoint loader and evaluation
-- `microbot_rl/app.py` - builds the two-task app (Walk, Course) and its scenes
+- `microbot_rl/app.py` - builds the five-task app (Walk, Course, Bridge, Jump, Gauntlet) and its scenes
 - `microbot_rl/render.py` - legacy 2D renderer and scene helpers
 - `microbot_rl/web/` - index.html, app.css, app.js, stage.js (instanced viewer)
 - `docs/` - local build of the static Pages site (CI builds its own copy)
