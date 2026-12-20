@@ -10,10 +10,12 @@
  * The microbot is a central ball (the connector; its diameter IS the lattice
  * pitch, 25 mm on the build baseline) with two arms on opposite sides of the
  * ball along local +-Y (three.js local +-Z), i.e. at 90 degrees to the +-X
- * docking faces.  The arms slope down to the floor and row there: they are the
- * traction drive, and there are no thruster jets or vertical lift.  Each arm
- * is a bulb seated in the ball, a tapered octagonal prism and a rounded nose;
- * the mesh proportions match render.py.
+ * docking faces.  The arms pivot at the ball surface and row on the floor:
+ * they are the traction drive, and there are no thruster jets or vertical lift.
+ * Each arm is a rounded shoulder, a tapered octagonal prism and a rounded
+ * nose, with the film microbot proportions (86.6 mm tip to tip on a 25 mm
+ * ball, 3.46 : 1 long to wide).  The mesh proportions match single.py and
+ * render.py.
  *
  * Swarm scale: every part is drawn with six InstancedMeshes (ball, bulb,
  * prism, nose, seam, shadow), so the draw call count is constant and the frame
@@ -67,28 +69,30 @@ export async function createStage({ canvas, wrap }) {
   // 25 mm on the build baseline).  The arm axis is local +-Z here, which is
   // sim local +-Y.  Arms are visual only; hardware folds them inside the ball.
   function buildGeometry(size) {
+    // Film microbot proportions at the 25 mm ball: the module is a spindle
+    // 3.46 : 1 long to wide (86.6 mm tip to tip).  All values are fractions of
+    // the ball diameter and match the plant in single.py.
     const BALL_R = size * 0.500;        // ball radius = half the ball diameter (12.5 mm)
-    const BULB_R = size * 0.180;        // rounded arm base (4.5 mm)
-    const BULB_OFF = size * 0.258;      // bulb centre (6.45 mm from centre)
-    const ROOT_OFF = size * 0.324;      // octagonal taper root (8.1 mm)
-    const TIP_OFF = size * 0.873;       // nose centre / arm tip (21.83 mm; 43.65 mm tip to tip)
-    const R0 = size * 0.192;            // taper half-width at root, corner (4.8 mm)
-    const R1 = size * 0.0744;           // taper half-width at tip, corner (1.86 mm)
-    const P_LEN = (TIP_OFF - ROOT_OFF) / 0.5;   // taper runs root -> tip
-    const SEAM_R = size * 0.1788;       // latch seam ring (4.47 mm)
-    const SEAM_OFF = size * 0.2904;
+    const BULB_R = size * 0.3572;       // rounded arm shoulder (8.93 mm radius, 17.9 mm across)
+    const BULB_OFF = size * 0.5120;     // bulb centre (12.80 mm from centre)
+    const ROOT_OFF = size * 0.6432;     // octagonal taper root (16.08 mm)
+    const TIP_OFF = size * 1.7328;      // nose tip (43.32 mm; 86.6 mm tip to tip)
+    const R0 = size * 0.3640;           // taper half-width at root, corner (9.10 mm; clears floor at contact pitch)
+    const R1 = size * 0.1476;           // taper / nose radius (3.69 mm)
+    const NOSE_OFF = TIP_OFF - R1;      // nose sphere centre so the tip ends at TIP_OFF
+    const SEAM_R = size * 0.3548;       // latch seam ring (8.87 mm)
+    const SEAM_OFF = size * 0.5762;     // seam ring at the ball surface (14.41 mm)
 
-    // the prism mesh spans root..tip: its narrow end is at +Z
-    const prism = new THREE.CylinderGeometry(R1, R0, TIP_OFF - ROOT_OFF, 8, 1, false, Math.PI / 8);
+    // the prism mesh spans root..nose: its narrow end is at +Z
+    const prism = new THREE.CylinderGeometry(R1, R0, NOSE_OFF - ROOT_OFF, 8, 1, false, Math.PI / 8);
     prism.rotateX(Math.PI / 2);
-    prism.translate(0, 0, (ROOT_OFF + TIP_OFF) / 2);
+    prism.translate(0, 0, (ROOT_OFF + NOSE_OFF) / 2);
 
     // torus lies in the XY plane with its axis along Z: ready for the arm axis
     const seam = new THREE.TorusGeometry(SEAM_R, size * 0.0048, 6, 44);
 
-    // nose is a slightly flattened sphere (old art: nose.scale.x = 0.62)
-    const nose = new THREE.SphereGeometry(R1, 12, 8);
-    nose.scale(1, 1, 0.62);
+    // rounded nose: a sphere that caps the taper and ends at TIP_OFF
+    const nose = new THREE.SphereGeometry(R1, 14, 10);
 
     geos = {
       ball: new THREE.SphereGeometry(BALL_R, 28, 18),
@@ -106,11 +110,7 @@ export async function createStage({ canvas, wrap }) {
       lod: {
         ball: new THREE.SphereGeometry(BALL_R, 10, 6),
         bulb: new THREE.SphereGeometry(BULB_R, 8, 6),
-        nose: (() => {
-          const g = new THREE.SphereGeometry(R1, 6, 4);
-          g.scale(1, 1, 0.62);
-          return g;
-        })(),
+        nose: new THREE.SphereGeometry(R1, 6, 4),
         seam: new THREE.TorusGeometry(SEAM_R, size * 0.0048, 3, 12),
         shadow: (() => {
           const g = new THREE.CircleGeometry(BALL_R * 1.45, 8);
@@ -118,7 +118,7 @@ export async function createStage({ canvas, wrap }) {
           return g;
         })(),
       },
-      BALL_R, BULB_R, BULB_OFF, ROOT_OFF, TIP_OFF, SEAM_OFF,
+      BALL_R, BULB_R, BULB_OFF, ROOT_OFF, TIP_OFF, NOSE_OFF, SEAM_OFF,
       R0, R1, SEAM_R, SEAM_T: size * 0.0048,
     };
 
@@ -465,7 +465,7 @@ export async function createStage({ canvas, wrap }) {
           };
           put(bulbArr, geos.BULB_OFF);
           put(prismArr, 0);
-          put(noseArr, geos.TIP_OFF);
+          put(noseArr, geos.NOSE_OFF);
           put(seamArr, geos.SEAM_OFF);
           continue;
         }
@@ -504,7 +504,7 @@ export async function createStage({ canvas, wrap }) {
         };
         put(bulbArr, geos.BULB_OFF);
         put(prismArr, slide);        // prism follows slide so no gap opens at the nose
-        put(noseArr, geos.TIP_OFF);  // nose mesh is pre-flattened
+        put(noseArr, geos.NOSE_OFF);
         put(seamArr, geos.SEAM_OFF);
       }
     }
@@ -593,9 +593,9 @@ export async function createStage({ canvas, wrap }) {
       y0 = Math.min(y0, target[1]); y1 = Math.max(y1, target[1]);
     }
     const span = Math.max(x1 - x0, y1 - y0, size);
-    // the arm tips reach 1.73 ball diameters from a module centre
+    // the arm tips reach 1.73 ball diameters from a module centre each way
     lookAt.set((x0 + x1) / 2, size * 0.6, -(y0 + y1) / 2);
-    radius = Math.min(3.0, Math.max(0.045, span * 1.35 + size * 2.9));
+    radius = Math.min(3.0, Math.max(0.045, span * 1.35 + geos.TIP_OFF * 1.75));
     scene.fog.near = radius * 0.85;
     scene.fog.far = radius * 5.5;
     t = 0;
