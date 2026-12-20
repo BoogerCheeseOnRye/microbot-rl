@@ -1,13 +1,16 @@
 # Microbot module — build baseline, stress test, and prototype plan
 
-> **Update: live plant is ground-only arm traction.** `EnvConfig.arm_drive` is now
-> the default: there is no vertical thrust, no hover and no flight in the live
-> tasks. Modules row on the floor and can only apply force while grounded; the
-> Walk demo is a welded floor crawl and the Stack demo is removed from the app
-> because two-layer stacking needs a lift mechanism this plant does not have.
-> The thruster numbers below are retained as legacy reference for the earlier
-> 25 mm thruster build and for the `arm_drive=False` test branch. Arms are still
-> a planar traction abstraction, not separate articulated collision bodies.
+> **Update: live plant is a one-module physical-arm walker.** The old multi-module
+> block6 ground retrain and its Assemble demo are retired and removed from the
+> app. The live task is Walk with one 25 mm module: two hinged arms are real
+> MuJoCo bodies on yaw and pitch joints, and the only actuators are the four arm
+> servos. The ball rests on the floor under gravity; no force is applied directly
+> to it and there is no vertical actuator, thruster or lift force. The arm art is
+> corrected to the compact 43.65 mm tip-to-tip design and the viewer reads the
+> actual MuJoCo arm directions, so no part floats or detaches. The core keeps
+> slide x/y/z and hinge yaw (4 DOF) and does not roll or tip in this plant. The
+> thruster numbers below are retained as legacy reference for the retired
+> 25 mm thruster build and the `arm_drive=False` test branch.
 
 This is the mechanical, electrical and sensing target the RL plant assumes.
 `microbot_rl/config.py` is the source of truth: if a number changes here,
@@ -27,8 +30,9 @@ physical regimes:
 
 The build baseline is now a **25 mm ball**, about **12.3 g**, **196 mN** thrust
 budget, EPM (electropermanent magnet) latches, a chamfer funnel and fold-flat
-arms. `config.py` implements it. The viewer art still shows the film arms;
-they are visual only in this version and are a design task for the prototype.
+arms. `config.py` implements it. The live single-module walker (`single.py`)
+now uses the physical hinged arms described in `SingleWalkConfig`; the old
+multi-module viewer arm abstraction is retired.
 
 ## Show-stoppers found in the stress test
 
@@ -143,12 +147,31 @@ face-gap sensors, IMU and neighbour messages, and a retrain.
 | Mass | **12.3 g** (sphere 8.18 cm³ at 1500 kg/m³) | `module_density` |
 | Collision shape | sphere radius 12.5 mm | `model.py` |
 | Lattice | up to 6 neighbours (±x, ±y, ±z) | `Lattice.adjacent` |
-| Arms | film art 3.46 : 1; **visual only in sim**; hardware must fold/telescope inside the 25 mm envelope | `render.py`, `web/stage.js` |
+| Arms | two hinged physical capsules; tip 21.825 mm from centre, **43.65 mm tip to tip**; capsule radius 2.5 mm; yaw +/-1.4 rad, pitch -0.9 to +0.7 rad | `SingleWalkConfig`, `single.py` |
 | Floor friction | µ = 0.20 | `floor_friction` |
 | Shell friction | µ = 0.08 (smooth graze; keyed pads grip only in the funnel) | `bond_friction` |
 | Yaw inertia | 7.7×10⁻⁷ kg·m² ball + 1×10⁻⁷ armature | `model.py` |
 
-### Thrust and control
+### Current live plant: one-module physical-arm walker
+
+| Parameter | Value | Note |
+|---|---|---|
+| Ball | 25 mm sphere, 11.3 g core + 2 x 0.5 g arms | 12.3 g total |
+| Arm geometry | tip 21.825 mm from centre, 43.65 mm tip to tip, capsule radius 2.5 mm | matches the film-arm spec at 25 mm ball scale |
+| Arm joints | yaw +/-1.4 rad, pitch -0.9 to +0.7 rad | 2 hinges per arm, 4 servos total |
+| Servo limits | yaw 1.5 mN m, pitch 0.4 mN m | position servos, no force on the ball |
+| Friction | ball shell 0.08, rubber arm tip 1.2 | ball floor contact and arm tip floor grip |
+| Core DOF | slide x, y, z + hinge yaw | gravity holds ball on floor; no roll/tip |
+| Contact height | underside about -0.04 to -0.16 mm at rest | tiny solver compliance, no air gap |
+| Policy | PPO from scratch, 4 joint targets, 18 observations | `train_single.py` |
+| Validation | 40/40 seeds 200-239, goal error 9.5 mm, max underside height 1.17 mm during rowing | selected snapshot iteration 300 |
+| Fresh held-out | 98/100 seeds 400-499, goal error 9.8 mm, max underside height 1.20 mm | seeds not used for selection |
+
+The legacy multi-module plant and its thruster numbers below are kept for
+archive/reference. They are not used by the live app or the new training entry
+point. The old block6 checkpoint is retired.
+
+### Legacy thrust and control
 
 | Parameter | Value | Note |
 |---|---|---|
@@ -199,18 +222,18 @@ new policy. Do not claim the current observation works without tracking.
 
 ## What the sim does not model yet
 
-- rolling and tipping of the ball (the sim has slide x/y/z plus yaw only);
-- arm collisions and the fold/telescope mechanism;
+- rolling and tipping of the ball (the live single-module plant has slide x/y/z plus yaw only);
+- swarm-scale arm collisions and the fold/telescope mechanism (the live single module has physical arm collision with the floor);
 - true 3D magnetic fields, hysteresis, wrong-face sticking and EPM drive
   circuit dynamics;
 - rotor gyroscopic torque, ESC limits, cell voltage sag and heat;
 - latch compliance/backlash, adhesive/contact wear and debris;
 - blocked thruster ports on interior modules;
 - sensor calibration, dropped packets and clock skew;
-- learned policies for every shape and task: only `block6` has a trained PPO
-  policy (`checkpoints/block6_25mm.pt`, ground-plant behavior cloning plus PPO);
-  the walk demo is scripted and stacking is outside the ground-only baseline.
-  The old 12.6 mm checkpoint is stale and must not be used.
+- learned policies for multi-module assembly: the old `block6` training and
+  checkpoint are retired; the only live learned policy is the one-module walker
+  (`checkpoints/single_walk.pt`, PPO from scratch); the old 12.6 mm checkpoint is
+  stale and must not be used.
 
 ## What is realistic and what is not
 
