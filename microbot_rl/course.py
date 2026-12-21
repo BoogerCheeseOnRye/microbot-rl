@@ -89,6 +89,12 @@ class CourseGait:
     PRESS_CLIMB = 0.30
     REACH = 0.011
     STOP = 0.0045
+    KP = 1.0              # lateral steering gain
+    KD = 0.25             # yaw-rate damping
+    KMAX = 0.25           # max steering stroke difference
+    THETA_MAX = 0.35
+    THETA_MIN_CLIMB = 0.10
+    THETA_MIN_DRIVE = 0.12
 
     def __init__(self, cfg: SingleWalkConfig, waypoints=None, climb_from: float = 0.185):
         self.cfg = cfg
@@ -103,7 +109,7 @@ class CourseGait:
         self.climb = False
         self.prev = None
 
-    def _start_cycle(self, x: float, y: float, yaw: float) -> None:
+    def _start_cycle(self, x: float, y: float, yaw: float, wyaw: float = 0.0) -> None:
         c = self.cfg
         while self.i < len(self.wp) - 1:
             tx, ty = self.wp[self.i]
@@ -134,13 +140,14 @@ class CourseGait:
             self.kappa = 0.0
         else:
             self.mode = "drive"
-            self.kappa = float(np.clip(1.6 * err, -0.38, 0.38))
+            self.kappa = float(np.clip(self.KP * err - self.KD * wyaw,
+                                       -self.KMAX, self.KMAX))
             slip = 0.85
             want = math.asin(min(1.0, slip * d / (2 * c.arm_tip)))
-            lo = 0.10 if self.climb else 0.12
+            lo = self.THETA_MIN_CLIMB if self.climb else self.THETA_MIN_DRIVE
             if self.i == len(self.wp) - 1 and d < 0.025:
                 lo = 0.04
-            self.theta = float(np.clip(want, lo, 0.50))
+            self.theta = float(np.clip(want, lo, self.THETA_MAX))
 
     def __call__(self, obs, _t: int = 0) -> np.ndarray:
         c = self.cfg
@@ -149,8 +156,9 @@ class CourseGait:
         x = c.goal_x - ex
         y = c.goal_y - ey
         yaw = math.atan2(float(obs[0, 3]), float(obs[0, 2]))
+        wyaw = float(obs[0, 6]) * c.yaw_max
         if self.k == 0:
-            self._start_cycle(x, y, yaw)
+            self._start_cycle(x, y, yaw, wyaw)
         k = self.k
         press_rad = self.PRESS_CLIMB if self.climb else self.PRESS_CRUISE
         press_a = float(np.clip(-press_rad / c.press_limit, -1.0, 1.0))
@@ -199,12 +207,6 @@ class CourseGait:
                 aR = sR * (-1 + 2 * f)
                 aL = sL * (1 - 2 * f)
                 pitch_a = press_a
-            elif k < pl + pw + pr:
-                f = (k - pl - pw + 1) / pr
-                f = f * f * (3 - 2 * f)
-                aR = sR
-                aL = -sL
-                pitch_a = press_a + (lift_a - press_a) * f
             else:
                 f = (k - pl - pw - pr + 1) / pc
                 aR = sR * (1 - 2 * f)
@@ -214,6 +216,20 @@ class CourseGait:
         if self.k >= cyc:
             self.k = 0
         return np.array([[aR / c.yaw_limit, pitch_a, aL / c.yaw_limit, pitch_a]])
+
+
+class CourseTaskGait(CourseGait):
+    """Original Course steering: strong gain, no yaw-rate damping.
+
+    The Phase 1 damping in CourseGait is for the narrow raised Bridge and the
+    Gauntlet approach.  The posts-and-stairs Course still uses the original
+    steering so its 3-12 seed rollout settles on the goal pad.
+    """
+
+    KP = 1.6
+    KD = 0.0
+    KMAX = 0.38
+    THETA_MAX = 0.50
 
 
 def hold_policy(env_or_cfg) -> callable:
@@ -230,7 +246,7 @@ def evaluate_course(seeds, tail_ticks: int = 120) -> dict:
     reached, errs, lens, zmaxs, zflat, touch, segs, steps_all = [], [], [], [], [], [], [], []
     flat_x = 0.165   # before the climb press starts (stairs begin at 0.190)
     for seed in seeds:
-        gait = CourseGait(gait_cfg)
+        gait = CourseTaskGait(gait_cfg)
         obs = env.reset(seed=seed)
         zmax = 0.0
         zflat_max = 0.0
