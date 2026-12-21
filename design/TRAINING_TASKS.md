@@ -16,6 +16,18 @@ have no passing runs yet.
 | 4 | **Jump** | `JumpGait` (`CourseGait` + `FineGait` with hop-ready gate/retries + 84-tick hop) | 0.250 m, 6 mm landing deck | 3 mm step, 25 mm gap, 6 mm decks 100/110 mm wide | 1000/1000 fresh; 5.12 mm; 909 ticks mean, 1352 max; worst gap min 6.11 mm; zmax min 14.09 mm; 0 timeouts |
 | 5 | **Gauntlet** | `GauntletGait` (stopped approach + `FineGait` + hop + hold/lift, twice; `FineGait` to goal) | 0.735 m goal, about 0.79 m of path | 3 posts, 3 mm step, two 110 mm wide 6 mm bridges with staged launches, two 30 mm gaps | 1000/1000 fresh (2000-2999 after steering tune); 4.74 mm; 2613 ticks mean, 2856 max; worst gaps 5.53/5.43 mm; worst bridge abs(y) 8.71/1.45 mm; zmax min 14.09 mm |
 
+### Final holdout band 10000-10999
+
+Run once on 1000 seeds per task, with no tuning on these seeds.
+
+| Task | Gate pass | Reach | Worst bridge drift | Gap minima | Steps mean / max | Diagnostics |
+|---|---|---|---|---|---|---|
+| Bridge | **1000/1000 (100%)** | 1000/1000 | 6.87 mm | — | 730.9 / 837 | 0 |
+| Jump | **1000/1000 (100%)** | 1000/1000 | — | 6.09 mm | 909.3 / 1360 | 0 |
+| Gauntlet | **1000/1000 (100%)** | 1000/1000 | 8.71 / 1.45 mm | 5.53 / 5.43 mm | 2612.7 / 2798 | 0 |
+
+All 3000 runs returned `OK`; diagnostic lists and staging timeouts were zero.
+
 ### Exact geometry (metres; box fields are MuJoCo half sizes)
 
 - **Bridge** (`BRIDGE_BOXES`): stepLow x 0.035-0.070, top 3 mm, y +/-24 mm;
@@ -62,7 +74,7 @@ the gate.
   1.5 degrees.
 - Peak underside height is up to 15.9 mm (lowest peak in the 1000-seed fresh
   test 14.09 mm).  The ball clears the lower floor over the gap by at least
-  6.11 mm on Jump and 5.43 mm on Gauntlet; it is a vault leap, not sustained
+  6.09 mm on Jump and 5.43 mm on Gauntlet; it is a vault leap, not sustained
   flight.
 - The arms are 86.6 mm tip to tip while the gaps are 25-30 mm.  During the push
   an arm tip touches the lower floor inside the gap for up to 11 ticks (Jump)
@@ -84,11 +96,13 @@ the gate.
   for Bridge, Jump and Gauntlet, and the 26 regression seeds from 500-699 all
   pass.  Seeds 3-12 still pass 10/10 for all three.  After the Gauntlet steering
   tune, the 1000 fresh seeds 2000-2999 re-test gave **1000/1000** for Gauntlet.
+  The final holdout band 10000-10999 then gave **1000/1000** for Bridge, Jump
+  and Gauntlet with zero diagnostics.
   - Residual limits: Gauntlet's worst bridge-1 abs(y) is 8.71 mm on seeds
-    2000-2999 (11.26 mm before the steering tune), below the 9.6 mm planned
-    margin and 12 mm gate.  Gap minima are 5.53/5.43 mm against a 5 mm target
-    and 4 mm gate.  The final holdout band 10000-10999 has not been run.  The
-    live app is rebuilt with these Phase 1 changes.
+    2000-2999 and holdout 10000-10999 (11.26 mm before the steering tune),
+    below the 9.6 mm planned margin and 12 mm gate.  Gap minima are
+    5.53/5.43 mm against a 5 mm target and 4 mm gate.  The live app is rebuilt
+    with these Phase 1 changes.
   - The failures in the first fresh test were: Bridge drifted to 10.14-11.60 mm
     from centre on the 36 mm deck; Jump seeds 626/660 looped in FineGait, and
     seed 580 yawed during the hop center then the finish press pushed it back
@@ -148,9 +162,10 @@ These fixes address the fresh-seed failures before any task is called reliable.
   final `FineGait` to goal.  Gap minima 5.44/5.43 mm; no below-floor underside.
   Per-instance Gauntlet steering (`KP=1.2`, `KD=0.20`, `KMAX=0.50`,
   `THETA_MAX=0.35`) was added after the first run; on 1000 fresh seeds
-  2000-2999 it gives gap minima 5.53/5.43 mm and worst bridge drift
-  8.71/1.45 mm with zero diagnostics.  `CourseTaskGait` keeps the original
-  Course steering so the Course app scene still settles on the goal pad.
+  2000-2999 and holdout 10000-10999 it gives gap minima 5.53/5.43 mm and worst
+  bridge drift 8.71/1.45 mm with zero diagnostics.  `CourseTaskGait` keeps the
+  original Course steering so the Course app scene still settles on the goal
+  pad.
 - R7 Diagnostics: each evaluation row now has a failure code and `diag` list;
   `REGRESSION_SEEDS` holds the 26 old failures.  No separate `--fresh-seeds`
   CLI flag was added; the 1000-seed runs used a local runner script.
@@ -212,8 +227,9 @@ in the last 20 mm before the stop pad.
   602, 622, 654, 674, 696; Jump 580, 626, 660; Gauntlet 522, 529, 547, 557,
   563, 570, 573, 582, 583, 591, 602, 603, 619, 622, 631, 655, 662, 691, 692.
 - Stage gates: 20 seeds on every change; 200 seeds before merging a controller
-  change; 1000 unseen seeds before using the word reliable.  Use one final
-  holdout band (for example 10000-10999) only once at the end, not for tuning.
+  change; 1000 unseen seeds before using the word reliable.  Use the final
+  holdout band 10000-10999 only once at the end, not for tuning.  It has been
+  run for Bridge, Jump and Gauntlet (results above).
 - Pinned versions: Python 3.12, MuJoCo 4.2.0, NumPy 2.5.5, as used by the live
   build.
 
@@ -267,14 +283,15 @@ in the last 20 mm before the stop pad.
 1. Phase 0: diagnostics codes, per-seed logs, regression set and 1000-seed
    runner on the current plant.
 2. Phase 1 (done and published): reliability fixes R1-R7; 1000/1000 gate on
-   fresh seeds 1000-1999 for Bridge, Jump and Gauntlet, and 1000/1000 on
-   Gauntlet fresh seeds 2000-2999 after the steering tune.
+   fresh seeds 1000-1999 for Bridge, Jump and Gauntlet, 1000/1000 on Gauntlet
+   fresh seeds 2000-2999 after the steering tune, and 1000/1000 for all three
+   on the final holdout band 10000-10999.
 3. Phase 2: raised-course helpers, fall detection and tower geometry (no
    rolling yet): V1, V2, V3, V6, V7, V8, V11, V13.
 4. Phase 3: rolling plant v2 and tuck mode: V4, V5, V9, V10, then V12; re-check
    the five old tasks on v2.
-5. Phase 4: fault and disturbance sweeps, hardware correlation, and a final
-   holdout run.
+5. Phase 4: fault and disturbance sweeps, hardware correlation, and the final
+   holdout run for the new vertical tasks.
 
 ## Run the tasks
 
