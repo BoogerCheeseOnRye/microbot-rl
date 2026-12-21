@@ -28,6 +28,17 @@ success radius and no underside height failure.
 | Jump | 3 mm step, 25 mm gap between 6 mm decks 100/110 mm wide, goal 0.25 m | **1000/1000** fresh; 10/10 seeds 3-12 | 5.12 mm; 909 ticks mean, 1352 max; worst gap min underside 6.11 mm; 0 staging timeouts |
 | Gauntlet | 3 posts, 3 mm step, two 110 mm wide x 6 mm bridges with stopped fine staging, two 30 mm gaps, goal 0.735 m (about 0.79 m path) | **1000/1000** fresh (2000-2999); 10/10 seeds 3-12 | 4.74 mm; 2613 ticks mean, 2856 max; worst gaps 5.53/5.43 mm; worst bridge abs(y) 8.71/1.45 mm; peak 14.09 mm; zero diagnostics |
 
+**Final holdout band 10000-10999 (1000 seeds each, no tuning):**
+
+| Task | Gate pass | Reach | Worst bridge drift | Gap minima | Steps mean / max | Diagnostics |
+|---|---|---|---|---|---|---|
+| Bridge | **1000/1000 (100%)** | 1000/1000 | 6.87 mm | — | 730.9 / 837 | 0 |
+| Jump | **1000/1000 (100%)** | 1000/1000 | — | 6.09 mm | 909.3 / 1360 | 0 |
+| Gauntlet | **1000/1000 (100%)** | 1000/1000 | 8.71 / 1.45 mm | 5.53 / 5.43 mm | 2612.7 / 2798 | 0 |
+
+All 3000 holdout runs returned code `OK`, with no diagnostics and no staging
+timeouts.
+
 - **Gap hop:** 84 ticks (0.70 s): 24 center, 16 sweep back to yaw -0.8 rad with
   arms raised, 2 press, 30 sweep both arms to +1.2 rad, 12 hold.  It lifts the
   ball underside to about 14.1-15.9 mm and carries it about 55 mm across the gap.
@@ -52,19 +63,19 @@ moved some 6 mm settles outside the gate.  Bridge keeps the gentle pressed hold.
 - **Gauntlet steering tune:** `GauntletGait` uses its own `CourseGait` settings
   (`KP=1.2`, `KD=0.20`, `KMAX=0.50`, `THETA_MAX=0.35`) on the wide 110 mm
   decks.  Worst bridge-1 drift fell from 11.26 mm (1000 seeds 1000-1999) to
-  8.71 mm (1000 fresh seeds 2000-2999), below the 9.6 mm planned margin.  The
-  Course task keeps the original stronger steering (`CourseTaskGait`) so its
-  seed 3 scene still settles on the goal pad.
+  8.71 mm (1000 fresh seeds 2000-2999 and holdout 10000-10999), below the
+  9.6 mm planned margin.  The Course task keeps the original stronger steering
+  (`CourseTaskGait`) so its seed 3 scene still settles on the goal pad.
 - **Honest hop limit:** this is a vault-leap, not free flight.  The ball
-  underside clears the lower floor by at least 6.11 mm on Jump and 5.43 mm on
+  underside clears the lower floor by at least 6.09 mm on Jump and 5.43 mm on
   Gauntlet, but the long arm tips still touch the lower floor inside the gap for
   8-19 ticks during the push.  The gate checks underside clearance (>= 4 mm) and
   reports the arm contact; it does not claim zero contact.
-- **Phase 1 limits:** all 1000 fresh seeds pass for Bridge (1000-1999), Jump
-  (1000-1999) and Gauntlet (retest 2000-2999); Gauntlet's worst bridge-1 drift
-  is 8.71 mm, below the 9.6 mm planned safety margin (12 mm gate).  Gap minima
-  are 5.43 mm against a 5 mm target and 4 mm gate.  The final holdout band
-  10000-10999 has not been run.  No vertical drop or rolling-descent task is
+- **Phase 1 limits:** all 1000 fresh seeds pass on the test bands and the final
+  holdout band 10000-10999 for Bridge, Jump and Gauntlet (1000/1000 each with
+  zero diagnostics); Gauntlet's worst bridge-1 drift is 8.71 mm, below the
+  9.6 mm planned safety margin (12 mm gate).  Gap minima are 5.43 mm against a
+  5 mm target and 4 mm gate.  No vertical drop or rolling-descent task is
   implemented yet.
 - **No PPO for the new tasks.**  Only Walk is trained.  The task catalogue,
   gates, geometry and vertical plan are in
