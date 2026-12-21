@@ -16,7 +16,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from .course import CourseGait, export_course_scene, hold_policy, make_course_env
+from .course import CourseTaskGait, export_course_scene, hold_policy, make_course_env
 from .deps import ensure_three
 from .single import RowGait, SingleWalkEnv, export_single_scene
 from .tasks import (HOP_PLATFORM_H, TASK_BOXES, TASK_IDS, make_policy, make_task_env,
@@ -59,15 +59,16 @@ TASKS = [
         note=("One 25 mm module climbs to a 6 mm launch deck, centers itself, hops a "
               "25 mm gap and lands on the 6 mm landing deck. The long arms can brush "
               "the lower floor inside the gap during the push stroke. No thrusters."),
-        env="jump", steps=2800, seed=3, ckpt=None,
+        env="jump", steps=3600, seed=3, ckpt=None,
     ),
     dict(
         id="gauntlet", label="Gauntlet", sub="1 module · long course",
-        note=("The long course: three slalom posts, a step, two raised narrow bridges "
-              "and two 30 mm gap hops on the way to the 6 mm goal deck (about 0.8 m of "
-              "path). Scripted row; the hop is a vault-leap with arm contact on the floor "
-              "or decks. No thrusters."),
-        env="gauntlet", steps=3000, seed=3, ckpt=None,
+        note=("The long course: three slalom posts, a step, two raised 110 mm wide "
+              "bridges and two 30 mm gap hops on the way to the 6 mm goal deck (about "
+              "0.8 m of path). Before each hop the module stops and centers itself on "
+              "the launch point. Scripted row; the hop is a vault-leap with arm contact "
+              "on the floor or decks. No thrusters."),
+        env="gauntlet", steps=4800, seed=3, ckpt=None,
     ),
 ]
 
@@ -109,7 +110,7 @@ def _env_and_policy(task: dict):
     if task.get("env") == "course":
         env = make_course_env(seed=task["seed"])
         env.cfg.max_steps = int(task["steps"])
-        return env, CourseGait(env.cfg), "scripted"
+        return env, CourseTaskGait(env.cfg), "scripted"
     if task.get("env") in TASK_IDS:
         env = make_task_env(task["env"], seed=task["seed"])
         env.cfg.max_steps = int(task["steps"])
