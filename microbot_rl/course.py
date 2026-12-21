@@ -207,6 +207,12 @@ class CourseGait:
                 aR = sR * (-1 + 2 * f)
                 aL = sL * (1 - 2 * f)
                 pitch_a = press_a
+            elif k < pl + pw + pr:
+                f = (k - pl - pw + 1) / pr
+                f = f * f * (3 - 2 * f)
+                aR = sR
+                aL = -sL
+                pitch_a = press_a + (lift_a - press_a) * f
             else:
                 f = (k - pl - pw - pr + 1) / pc
                 aR = sR * (1 - 2 * f)
